@@ -112,7 +112,9 @@
       <option>Stone</option><option>Leaves</option><option>Water</option><option>Marble</option><option>Galaxy</option><option value="Photo">Your photo</option>
     </select></label>
     <label id="photoRow">Choose a photo <input type="file" accept="image/*" id="photoIn" style="width:100%;margin-top:4px"></label>
-    <label id="themeRow">Dot colours<select id="themeSel"></select></label>
+    <label id="themeRow">Dot colours (walls and objects)<select id="themeSel"></select></label>
+    <label id="floorRow">Floor dots<select id="floorSel"></select></label>
+    <label id="ceilRow">Ceiling dots<select id="ceilSel"></select></label>
     <label id="grainRow">Detail size <span id="grv"></span><input id="gr" type="range" min="0.1" max="1" step="0.02"></label>
     <label><input type="checkbox" id="hsr" checked> Clean edges</label>
     <label>Pattern repeat width <span id="pwv"></span><input id="pw" type="range" min="1.5" max="10" step="0.1"></label>
@@ -136,7 +138,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, pattern: 'scene', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, floorTheme: 'Ember', ceilTheme: 'Ink', pattern: 'scene', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -145,7 +147,9 @@ const THEMES = {
   Candy: ['#ff8fcf', '#ffd1e8', '#a5e8ff', '#c9b6ff', '#fff3a5', '#ffffff'],
   Neon: ['#000000', '#000000', '#39ff14', '#ff073a', '#00e5ff', '#ffea00', '#bc13fe'],
   Fire: ['#1a0000', '#5c0a00', '#b31d00', '#ff4d00', '#ff9a00', '#ffe066'],
-  Mono: ['#000000', '#3a3a3a', '#7a7a7a', '#b5b5b5', '#ffffff']
+  Mono: ['#000000', '#3a3a3a', '#7a7a7a', '#b5b5b5', '#ffffff'],
+  Ink: ['#05070f', '#16306e', '#2f8f8a', '#f4e6a1', '#ffffff'],
+  Ember: ['#120604', '#6e1410', '#d9531e', '#f2b33d', '#fff1d6']
 };
 const MODES = ['mono', 'cross', 'parallel', 'me-cross', 'me-parallel'];
 const LABEL = { mono: 'Normal', cross: 'Pair: crossed', parallel: 'Pair: look-through', 'me-cross': 'Magic Eye: crossed', 'me-parallel': 'Magic Eye: look-through' };
@@ -272,7 +276,7 @@ function buildMaze() {
 
   const ft = checkerTexture(); ft.repeat.set(N, N);
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(N * cell, N * cell), new THREE.MeshStandardMaterial({ map: ft, roughness: 0.9 }));
-  floor.rotation.x = -Math.PI / 2; floor.position.set((N - 1) / 2 * cell, floorY, (N - 1) / 2 * cell);
+  floor.userData.surf = 1; floor.rotation.x = -Math.PI / 2; floor.position.set((N - 1) / 2 * cell, floorY, (N - 1) / 2 * cell);
   mz.inner.add(floor);
 
   // Wall segments: east and south side of every closed cell edge, plus the outer west and north borders
@@ -295,7 +299,7 @@ function buildMaze() {
   // Ceiling turns the maze into a tunnel: no sudden jump to open sky, which also helps Magic Eye
   const ct = checkerTexture(); ct.repeat.set(N, N);
   const ceil = new THREE.Mesh(new THREE.PlaneGeometry(N * cell, N * cell), new THREE.MeshStandardMaterial({ map: ct, color: 0x8899aa, roughness: 1 }));
-  ceil.rotation.x = Math.PI / 2; ceil.position.set((N - 1) / 2 * cell, floorY + wallH, (N - 1) / 2 * cell);
+  ceil.userData.surf = 2; ceil.rotation.x = Math.PI / 2; ceil.position.set((N - 1) / 2 * cell, floorY + wallH, (N - 1) / 2 * cell);
   mz.inner.add(ceil);
   spinner = null;
   updateMaze(0);
@@ -376,7 +380,7 @@ function buildChunk(i0, i1) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(idx); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, hl.mats[kind]); hl.root.add(m); return m;
+    const m = new THREE.Mesh(g, hl.mats[kind]); m.userData.surf = kind === 'floor' ? 1 : kind === 'ceil' ? 2 : 0; hl.root.add(m); return m;
   });
   hl.chunks.push({ end: hl.samples[i1].d, meshes });
 }
@@ -444,7 +448,7 @@ function build() {
 
   // Solid room walls: only used by Magic Eye, where depth needs surfaces rather than lines
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x31507a, roughness: 0.9 });
-  const wall = (w, h, pos, rot) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat); m.position.set(...pos); m.rotation.set(...rot); world.add(m); };
+  const wall = (w, h, pos, rot, surf = 0) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat); m.position.set(...pos); m.rotation.set(...rot); m.userData.surf = surf; world.add(m); };
   // Depth range the Magic Eye maps onto its separation range (back plane .. nearest point)
   depthRange = { back: -D, range: D + 0.4 * W };
   if (me && S.scene !== 'cube') wall(W, H, [0, 0, -D], [0, 0, 0]);
@@ -469,8 +473,8 @@ function build() {
   }
 
   if (me) {
-    wall(W, D, [0, y0, -D / 2], [-Math.PI / 2, 0, 0]);
-    wall(W, D, [0, y1, -D / 2], [Math.PI / 2, 0, 0]);
+    wall(W, D, [0, y0, -D / 2], [-Math.PI / 2, 0, 0], 1);
+    wall(W, D, [0, y1, -D / 2], [Math.PI / 2, 0, 0], 2);
     wall(D, H, [x0, 0, -D / 2], [0, Math.PI / 2, 0]);
     wall(D, H, [x1, 0, -D / 2], [0, -Math.PI / 2, 0]);
   }
@@ -583,7 +587,7 @@ addEventListener('pointermove', e => {
 const meCanvas = $('me'), meCtx = meCanvas.getContext('2d');
 const depthMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
-  uniforms: { uBack: { value: -20 }, uRange: { value: 24 }, uScale: { value: 0.15 }, uRef: { value: 30 } },
+  uniforms: { uBack: { value: -20 }, uRange: { value: 24 }, uScale: { value: 0.15 }, uRef: { value: 30 }, uSurf: { value: 0 } },
   vertexShader: `varying float vz; varying vec3 lp; varying float vd;
     void main(){ vec4 p = vec4(position,1.0);
     #ifdef USE_INSTANCING
@@ -591,7 +595,7 @@ const depthMat = new THREE.ShaderMaterial({
     #endif
     lp = p.xyz; vec4 w = modelMatrix * p; vz = w.z; vec4 v = viewMatrix * w; vd = length(v.xyz); gl_Position = projectionMatrix * v; }`,
   fragmentShader: `precision highp float;
-    uniform float uBack, uRange, uScale, uRef; varying float vz; varying vec3 lp; varying float vd;
+    uniform float uBack, uRange, uScale, uRef, uSurf; varying float vz; varying vec3 lp; varying float vd;
     float h3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
     float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
       return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
@@ -600,19 +604,29 @@ const depthMat = new THREE.ShaderMaterial({
     float on(vec3 p, float d, float off){ float o = log2(max(d, 0.01) / uRef); float fo = floor(o); float sc = uScale * exp2(fo);
       return mix(vn(p / sc + off), vn(p / (2.0 * sc) + off + 31.0), fract(o)); }
     void main(){ float n = clamp((vz - uBack) / uRange, 0.0, 1.0);
-      gl_FragColor = vec4(n, on(lp, vd, 0.0), on(lp, vd, 57.0), 1.0); }`
+      gl_FragColor = vec4(n, on(lp, vd, 0.0), on(lp, vd, 57.0), (uSurf + 1.0) / 4.0); }`
 });
-let rt = null, rtC = null, gw = 0, gh = 0, gk = 1, dbuf, cbuf, img, pix, same, zz, tile, ktile, ttile = null, ttKey = '';
+let rt = null, rtC = null, gw = 0, gh = 0, gk = 1, dbuf, cbuf, img, pix, same, zz, lvl, tile, itile, ktile, ttile = null, ttKey = '';
 const TW = 97, TH = 97;
 let OS = 3; // horizontal oversampling for the linking method; the texture method runs at near-native resolution instead
 let meProfile = '';
 let depthRange = { back: -20, range: 24 };
 const abgr = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
-const palette = () => THEMES[S.theme].map(h => { const v = parseInt(h.slice(1), 16); return abgr(v >> 16, (v >> 8) & 255, v & 255); });
+const palette = (name = S.theme) => THEMES[name].map(h => { const v = parseInt(h.slice(1), 16); return abgr(v >> 16, (v >> 8) & 255, v & 255); });
+// Each surface's palette sorted dark to light and resampled to K brightness levels. Copies of a dot keep their
+// level, so a dot that crosses from wall to floor keeps its brightness (what depth vision matches) but changes hue.
+const K = 8;
+const ranked = name => {
+  const cols = THEMES[name].map(h => { const v = parseInt(h.slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; })
+    .sort((a, b) => (0.3 * a[0] + 0.59 * a[1] + 0.11 * a[2]) - (0.3 * b[0] + 0.59 * b[1] + 0.11 * b[2]));
+  return Array.from({ length: K }, (_, i) => { const c = cols[Math.floor(i * cols.length / K)]; return abgr(c[0], c[1], c[2]); });
+};
+const surfPalettes = () => [ranked(S.theme), ranked(S.floorTheme === 'same' ? S.theme : S.floorTheme), ranked(S.ceilTheme === 'same' ? S.theme : S.ceilTheme)];
+const surfOf = a => a < 32 ? -1 : Math.min(2, Math.round(a / 64) - 1); // -1 = nothing drawn
 function makeTile() {
   const pal = palette();
-  tile = new Uint32Array(TW * TH);
-  for (let i = 0; i < tile.length; i++) tile[i] = pal[(Math.random() * pal.length) | 0];
+  tile = new Uint32Array(TW * TH); itile = new Uint8Array(TW * TH);
+  for (let i = 0; i < tile.length; i++) { itile[i] = (Math.random() * 240) | 0; tile[i] = pal[itile[i] % pal.length]; }
   ktile = new Float32Array(TW * TH).map(() => Math.random());
 }
 
@@ -732,7 +746,7 @@ function setupME() {
   meCanvas.style.imageRendering = meProfile === 'hi' ? 'auto' : 'auto';
   dbuf = new Uint8Array(gw * gh * 4); cbuf = new Uint8Array(gw * gh * 4);
   img = meCtx.createImageData(gw, gh); pix = new Uint32Array(img.data.buffer);
-  same = new Int32Array(gw); zz = new Float32Array(gw);
+  same = new Int32Array(gw); zz = new Float32Array(gw); lvl = new Uint8Array(gw);
   if (!tile) makeTile();
   ttKey = '';
 }
@@ -752,6 +766,9 @@ function renderME(eye) {
     renderer.setRenderTarget(rtC); renderer.clear(); renderer.render(scene, cam);
     renderer.readRenderTargetPixels(rtC, 0, 0, gw, gh, cbuf);
   }
+  // tell the depth shader which kind of surface each mesh is, just before it is drawn
+  world.traverse(o => { if (o.isMesh && !o.userData.surfHook) { o.userData.surfHook = true;
+    o.onBeforeRender = () => { if (scene.overrideMaterial === depthMat) { depthMat.uniforms.uSurf.value = o.userData.surf || 0; depthMat.uniformsNeedUpdate = true; } }; } });
   scene.background = null; scene.overrideMaterial = depthMat;
   renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
   renderer.render(scene, cam);
@@ -765,7 +782,7 @@ function renderME(eye) {
     if (key !== ttKey) { ttile = drawTexture(S.tex, tw, Math.round(tw * 1.6)); ttKey = key; }
   }
   if (shiftMode()) { shiftRows(); meCtx.putImageData(img, 0, 0); guideDots(); return; }
-  const pal = S.pattern === 'stuck' ? palette() : null, PL = pal ? pal.length : 1;
+  const pal = S.pattern === 'stuck' ? palette() : null, PL = pal ? pal.length : 1, SP = surfPalettes();
   const mu = S.mu, E = 2 * repPx(), hsr = S.hsr;
   const lut = new Float32Array(256), zl = new Float32Array(256);
   for (let i = 0; i < 256; i++) { lut[i] = sepPx(i / 255); zl[i] = zOf(i / 255); }
@@ -789,9 +806,16 @@ function renderME(eye) {
       same[left] = right;
     }
     // colour each chain from its right-most pixel
+    const byLevel = S.pattern === 'dots';
     for (let x = gw - 1; x >= 0; x--) {
+      if (byLevel) {
+        const sf = surfOf(dbuf[drow + x * 4 + 3]);
+        lvl[x] = same[x] !== x ? lvl[same[x]] : itile[(y % TH) * TW + (((x / OS) | 0) % TW)] % K;
+        pix[orow + x] = SP[Math.max(0, sf)][lvl[x]];
+        continue;
+      }
       if (same[x] !== x) { pix[orow + x] = pix[orow + same[x]]; continue; }
-      const o = drow + x * 4, empty = dbuf[o + 3] < 128, ti = (y % TH) * TW + (((x / OS) | 0) % TW);
+      const o = drow + x * 4, sf = surfOf(dbuf[o + 3]), empty = sf < 0, ti = (y % TH) * TW + (((x / OS) | 0) % TW);
       const ga = dbuf[o + 1] / 255, gb = dbuf[o + 2] / 255;
       let c;
       if (empty && S.pattern === 'stuck') c = tile[ti]; // nothing drawn here: fall back to screen dots
@@ -801,7 +825,7 @@ function renderME(eye) {
         c = abgr(cr | 0, cg | 0, cb | 0);
       } else if (S.pattern === 'stuck') c = pal[((ga * 7 + gb * 5) | 0) % PL];
       else if (S.pattern === 'texture') c = ttile.data[(y % ttile.h) * ttile.w + (((x / OS) | 0) % ttile.w)];
-      else c = tile[ti];
+      else { const sp = SP[Math.max(0, sf)]; c = sp[itile[ti] % sp.length]; }
       pix[orow + x] = c;
     }
   }
@@ -815,12 +839,12 @@ function renderME(eye) {
 function shiftRows() {
   const lut = new Float32Array(256); for (let i = 0; i < 256; i++) lut[i] = sepPx(i / 255);
   const T = ttile || { w: 1, h: 1, data: [0] }, tw = T.w, th = T.h, cx = gw >> 1;
-  const pat = S.pattern, pal = pat === 'stuck' ? palette() : null, PL = pal ? pal.length : 1;
+  const pat = S.pattern, SP = surfPalettes();
   const seed = (y, x, drow, trow) => {
     if (pat === 'texture') return T.data[trow + (((x - cx) % tw) + tw) % tw];
-    const o = drow + x * 4, empty = dbuf[o + 3] < 128, ti = (y % TH) * TW + (x % TW);
+    const o = drow + x * 4, sf = surfOf(dbuf[o + 3]), empty = sf < 0, ti = (y % TH) * TW + (x % TW);
     const ga = dbuf[o + 1] / 255, gb = dbuf[o + 2] / 255;
-    if (pat === 'stuck') return empty ? tile[ti] : pal[((ga * 7 + gb * 5) | 0) % PL];
+    if (pat === 'stuck') { const sp = SP[Math.max(0, sf)]; return empty ? sp[itile[ti] % sp.length] : sp[((ga * 7 + gb * 5) | 0) % sp.length]; }
     const k = empty ? ktile[ti] : Math.min(1, Math.max(0, (ga - 0.5) * 2.2 + 0.5 + (gb - 0.5) * 0.8));
     const m = 0.35 + 1.05 * k, lift = 30 * k;
     return abgr(Math.min(255, cbuf[o] * m + lift) | 0, Math.min(255, cbuf[o + 1] * m + lift) | 0, Math.min(255, cbuf[o + 2] * m + lift) | 0);
@@ -828,6 +852,14 @@ function shiftRows() {
   const sepAt = (drow, x) => lut[dbuf[drow + Math.min(gw - 1, Math.max(0, x)) * 4]];
   for (let y = 0; y < gh; y++) {
     const drow = (gh - 1 - y) * gw * 4, orow = y * gw, trow = (y % th) * tw;
+    if (pat === 'stuck') {
+      const lv = (x, d) => { const o = drow + x * 4, sf = surfOf(dbuf[o + 3]);
+        return sf < 0 ? itile[(y % TH) * TW + (x % TW)] % K : ((dbuf[o + 1] / 255 * 7 + dbuf[o + 2] / 255 * 5) | 0) % K; };
+      const put = x => { pix[orow + x] = SP[Math.max(0, surfOf(dbuf[drow + x * 4 + 3]))][lvl[x]]; };
+      for (let x = cx; x < gw; x++) { const s = Math.round(sepAt(drow, x - (sepAt(drow, x) >> 1))); lvl[x] = x - s >= cx ? lvl[x - s] : lv(x); put(x); }
+      for (let x = cx - 1; x >= 0; x--) { const s = Math.round(sepAt(drow, x + (sepAt(drow, x) >> 1))); lvl[x] = x + s < gw ? lvl[x + s] : lv(x); put(x); }
+      continue;
+    }
     for (let x = cx; x < gw; x++) { // rightwards: copy from the left, using the depth midway between the two eye points
       const s = Math.round(sepAt(drow, x - (sepAt(drow, x) >> 1)));
       pix[orow + x] = x - s >= cx ? pix[orow + x - s] : seed(y, x, drow, trow);
@@ -924,7 +956,7 @@ function syncPanel() {
   $('sg').value = S.sgain; $('sgv').textContent = S.sgain.toFixed(2) + '×';
   $('patSel').value = S.pattern; $('texSel').value = S.tex; $('gr').value = S.grain; $('grv').textContent = S.grain.toFixed(2) + ' cm';
   $('texRow').hidden = S.pattern !== 'texture'; $('photoRow').hidden = S.pattern !== 'texture' || S.tex !== 'Photo';
-  $('themeRow').hidden = S.pattern !== 'dots' && S.pattern !== 'stuck'; $('grainRow').hidden = S.pattern !== 'scene' && S.pattern !== 'stuck';
+  $('themeRow').hidden = $('floorRow').hidden = $('ceilRow').hidden = S.pattern !== 'dots' && S.pattern !== 'stuck'; $('grainRow').hidden = S.pattern !== 'scene' && S.pattern !== 'stuck';
   $('pw').value = S.rep; $('pwv').textContent = S.rep.toFixed(1) + ' cm';
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
@@ -937,6 +969,10 @@ $('mu').oninput = e => { S.mu = +e.target.value; syncPanel(); };
 $('dots2').onchange = e => { S.dots = e.target.checked; };
 $('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).join('');
 $('themeSel').value = S.theme;
+['floorSel', 'ceilSel'].forEach(id => { $(id).innerHTML = '<option value="same">Same as walls</option>' + Object.keys(THEMES).map(k => `<option>${k}</option>`).join(''); });
+$('floorSel').value = S.floorTheme; $('ceilSel').value = S.ceilTheme;
+$('floorSel').onchange = e => { S.floorTheme = e.target.value; };
+$('ceilSel').onchange = e => { S.ceilTheme = e.target.value; };
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
 $('patSel').onchange = e => { S.pattern = e.target.value; setupME(); syncPanel(); };
 $('texSel').onchange = e => { S.tex = e.target.value; ttKey = ''; syncPanel(); };
