@@ -714,29 +714,32 @@ function updateShapes(dt) {
 // ---------- Stairway down: wide steps descending away from you, tilted so they fill the screen ----------
 const st = { g: null, step: new THREE.Vector3(), n: 0, off: 0 };
 function buildStairs(me) {
-  const rise = D / 18, run = rise * 1.6, n = 40, wide = Math.max(W, H) * 4;
-  st.g = new THREE.Group(); st.n = n; st.off = 0;
-  const mats = [new THREE.MeshStandardMaterial({ color: 0xc9b38a, roughness: 0.8 }), new THREE.MeshStandardMaterial({ color: 0x8f7a58, roughness: 0.8 })];
-  for (let k = -1; k < n; k++) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(wide, rise, run), mats[(k + 2) % 2]);
-    m.position.set(0, -k * rise - rise / 2, -k * run - run / 2); st.g.add(m);
+  // A few broad steps, each its own clear depth level: nearest band at the bottom of the screen, each band
+  // above it one step farther back, joined by short risers. Band sizes are scaled by distance so that,
+  // seen from the normal viewing distance, the steps tile the screen from bottom to top.
+  const n = 8, E = 35, zFront = -D * 0.12, dz = D * 0.13, margin = 1.15;
+  const bands = Array.from({ length: n + 1 }, (_, k) => (-0.5 + k / n) * H * margin);
+  const treadMats = [new THREE.MeshStandardMaterial({ color: 0xd8c49a, roughness: 0.8, side: THREE.DoubleSide }), new THREE.MeshStandardMaterial({ color: 0xb89f72, roughness: 0.8, side: THREE.DoubleSide })];
+  const riserMat = new THREE.MeshStandardMaterial({ color: 0x6b5a3e, roughness: 0.9, side: THREE.DoubleSide });
+  st.g = new THREE.Group();
+  const at = (yScreen, z) => yScreen * (E - z) / E; // world height that appears at screen height yScreen
+  for (let k = 0; k < n; k++) {
+    const z = zFront - k * dz, y0 = at(bands[k], z), y1 = at(bands[k + 1], z), w = W * 1.4 * (E - z) / E;
+    const tread = new THREE.Mesh(new THREE.PlaneGeometry(w, y1 - y0), treadMats[k % 2]);
+    tread.position.set(0, (y0 + y1) / 2, z); st.g.add(tread);
+    if (k < n - 1) { // riser: from the top edge of this step back to the bottom edge of the next
+      const z2 = z - dz, yb = at(bands[k + 1], z2), w2 = W * 1.4 * (E - z2) / E;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([-w / 2, y1, z, w / 2, y1, z, w2 / 2, yb, z2, -w2 / 2, yb, z2], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
+      st.g.add(new THREE.Mesh(g, riserMat));
+    }
   }
-  st.step.set(0, rise, run); // moving the group by one step looks identical, so the walk can loop
-  const holder = new THREE.Group(); holder.add(st.g);
-  holder.rotation.x = 1.05;          // tip the staircase toward you so the steps fill the view
-  holder.position.set(0, -H * 0.5, -run * 0.5);
-  world.add(holder);
-  holder.updateMatrixWorld(true);
-  // depth range from the staircase's actual extent
-  const box = new THREE.Box3().setFromObject(holder);
-  const back = Math.max(box.min.z, -D * 2); // anything farther shows as the far depth
-  depthRange = { back, range: Math.max(1, Math.min(box.max.z, W * 0.2) - back) };
+  world.add(st.g);
+  const zFar = zFront - (n - 1) * dz;
+  depthRange = { back: zFar - dz * 0.5, range: (zFront - zFar) + dz };
 }
-function updateStairs(dt) {
-  if (S.scene !== 'stairs' || !st.g) return;
-  st.off = (st.off + S.speed * 0.5 * dt) % 1; // fraction of a step: walking down
-  st.g.position.copy(st.step).multiplyScalar(st.off);
-}
+function updateStairs() {}
 
 // ---------- Rolling waves: one smooth surface facing you, with slow waves crossing it ----------
 const wv = { mesh: null, base: null, t: 0, A: 1, k: 1 };
@@ -1359,7 +1362,7 @@ function syncPanel() {
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
   $('zm').value = S.zoom; $('zmv').textContent = S.zoom.toFixed(1) + '×';
-  $('speedRow').hidden = !['halls', 'stairs', 'waves'].includes(S.scene); $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + '×';
+  $('speedRow').hidden = !['halls', 'waves'].includes(S.scene); $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + '×';
   $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = !isPair(); $('meCtl').hidden = !isME();
 }
 $('pw').oninput = e => { S.rep = +e.target.value; syncPanel(); };
