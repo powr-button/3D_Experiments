@@ -604,7 +604,8 @@ const depthMat = new THREE.ShaderMaterial({
 });
 let rt = null, rtC = null, gw = 0, gh = 0, gk = 1, dbuf, cbuf, img, pix, same, zz, tile, ktile, ttile = null, ttKey = '';
 const TW = 97, TH = 97;
-const OS = 3; // horizontal oversampling: 3x finer separation steps = smoother depth
+let OS = 3; // horizontal oversampling for the linking method; the texture method runs at near-native resolution instead
+let meProfile = '';
 let depthRange = { back: -20, range: 24 };
 const abgr = (r, g, b) => (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 const palette = () => THEMES[S.theme].map(h => { const v = parseInt(h.slice(1), 16); return abgr(v >> 16, (v >> 8) & 255, v & 255); });
@@ -615,67 +616,120 @@ function makeTile() {
   ktile = new Float32Array(TW * TH).map(() => Math.random());
 }
 
-// Procedural texture tiles, drawn to wrap seamlessly; tile width = one background repeat
+// Procedural texture tiles that wrap seamlessly on all four sides; tile width = one background repeat
+function tileNoise(w, h, cells) { // smooth value noise whose lattice wraps at the tile edges
+  const cx = cells, cy = Math.max(1, Math.round(cells * h / w)), g = new Float32Array(cx * cy).map(() => Math.random());
+  return (x, y) => {
+    const fx = x / w * cx, fy = y / h * cy, ix = Math.floor(fx), iy = Math.floor(fy);
+    let tx = fx - ix, ty = fy - iy; tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+    const x0 = ((ix % cx) + cx) % cx, x1 = (x0 + 1) % cx, y0 = ((iy % cy) + cy) % cy, y1 = (y0 + 1) % cy;
+    const a = g[y0 * cx + x0], b = g[y0 * cx + x1], c = g[y1 * cx + x0], d = g[y1 * cx + x1];
+    return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
+  };
+}
+function fbmOf(w, h, base, oct = 5) {
+  const ns = Array.from({ length: oct }, (_, k) => tileNoise(w, h, base << k));
+  return (x, y) => { let v = 0, amp = 0.5, tot = 0; for (const n of ns) { v += n(x, y) * amp; tot += amp; amp *= 0.5; } return v / tot; };
+}
+const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 function drawTexture(kind, w, h) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d');
-  const R = Math.random, around = fn => { for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) fn(dx, dy); };
-  const n = Math.max(20, (w * h) / 40);
-  if (kind === 'Photo' && S.photo) {
-    const im = S.photo, k = Math.max(w / im.width, h / im.height);
-    x.drawImage(im, (w - im.width * k) / 2, (h - im.height * k) / 2, im.width * k, im.height * k);
-  } else if (kind === 'Leaves') {
-    x.fillStyle = '#16301a'; x.fillRect(0, 0, w, h);
-    for (let i = 0; i < n; i++) {
-      const px = R() * w, py = R() * h, a = R() * Math.PI, L = 3 + R() * w * 0.12, col = `hsl(${80 + R() * 60},${45 + R() * 30}%,${22 + R() * 38}%)`;
-      around((dx, dy) => { x.save(); x.translate(px + dx, py + dy); x.rotate(a); x.fillStyle = col; x.beginPath(); x.ellipse(0, 0, L, L * 0.38, 0, 0, 7); x.fill();
-        x.strokeStyle = 'rgba(0,0,0,.35)'; x.lineWidth = 0.6; x.beginPath(); x.moveTo(-L, 0); x.lineTo(L, 0); x.stroke(); x.restore(); });
-    }
-  } else if (kind === 'Water') {
-    x.fillStyle = '#063a5c'; x.fillRect(0, 0, w, h);
-    for (let i = 0; i < n * 0.7; i++) {
-      const px = R() * w, py = R() * h, L = 4 + R() * w * 0.2, col = `hsla(${185 + R() * 25},80%,${45 + R() * 45}%,${0.5 + R() * 0.5})`;
-      around((dx, dy) => { x.strokeStyle = col; x.lineWidth = 1 + R() * 1.5; x.beginPath(); x.moveTo(px + dx, py + dy);
-        x.quadraticCurveTo(px + dx + L / 2, py + dy - 2 - R() * 3, px + dx + L, py + dy); x.stroke(); });
-    }
-    for (let i = 0; i < n * 0.1; i++) { const px = R() * w, py = R() * h, r = 0.6 + R() * 1.6; around((dx, dy) => { x.fillStyle = 'rgba(220,250,255,.8)'; x.beginPath(); x.arc(px + dx, py + dy, r, 0, 7); x.fill(); }); }
-  } else if (kind === 'Marble') {
-    const d = x.createImageData(w, h), T = 2 * Math.PI;
-    const f = [1, 2, 3].map(() => ({ a: (1 + (R() * 3 | 0)) * T / w, b: (1 + (R() * 3 | 0)) * T / h, p: R() * T, m: 0.6 + R() }));
+  const R = Math.random;
+  const perPixel = fn => {
+    const d = x.createImageData(w, h);
     for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
-      let t = 0; f.forEach(q => { t += q.m * Math.sin(q.a * xx + q.b * yy + q.p); });
-      const v = 0.5 + 0.5 * Math.sin(T * xx / w * 2 + t * 2.4), o = (yy * w + xx) * 4;
-      d.data[o] = 120 + 125 * v; d.data[o + 1] = 110 + 120 * v; d.data[o + 2] = 140 + 110 * v; d.data[o + 3] = 255;
+      const col = fn(xx, yy), o = (yy * w + xx) * 4;
+      d.data[o] = col[0]; d.data[o + 1] = col[1]; d.data[o + 2] = col[2]; d.data[o + 3] = 255;
     }
     x.putImageData(d, 0, 0);
-    for (let i = 0; i < n * 0.15; i++) { const px = R() * w, py = R() * h; around((dx, dy) => { x.fillStyle = `rgba(60,40,90,${R() * 0.5})`; x.fillRect(px + dx, py + dy, 1 + R() * 2, 1 + R() * 2); }); }
-  } else if (kind === 'Galaxy') {
-    x.fillStyle = '#070a1a'; x.fillRect(0, 0, w, h);
-    for (let i = 0; i < 10; i++) {
-      const px = R() * w, py = R() * h, r = w * (0.15 + R() * 0.35), hue = [270, 300, 210, 330][i % 4];
-      around((dx, dy) => { const g = x.createRadialGradient(px + dx, py + dy, 0, px + dx, py + dy, r);
-        g.addColorStop(0, `hsla(${hue},80%,60%,.55)`); g.addColorStop(1, `hsla(${hue},80%,40%,0)`); x.fillStyle = g; x.fillRect(px + dx - r, py + dy - r, 2 * r, 2 * r); });
+  };
+  if (kind === 'Photo' && S.photo) {
+    // mirror-tile the photo so its edges match when it repeats
+    const t = document.createElement('canvas'); t.width = w; t.height = h; const tx = t.getContext('2d');
+    const im = S.photo, k = Math.max(w / 2 / im.width, h / 2 / im.height);
+    const dw = im.width * k, dh = im.height * k, ox = (w / 2 - dw) / 2, oy = (h / 2 - dh) / 2;
+    [[1, 1, 0, 0], [-1, 1, w, 0], [1, -1, 0, h], [-1, -1, w, h]].forEach(([sx, sy, tx0, ty0]) => {
+      tx.save(); tx.translate(tx0, ty0); tx.scale(sx, sy); tx.drawImage(im, ox, oy, dw, dh); tx.restore();
+    });
+    x.drawImage(t, 0, 0);
+  } else if (kind === 'Stone') {
+    // tileable cobblestones: Voronoi cells with mortar gaps, rounded shading and grain
+    const gx = 5, gy = Math.max(2, Math.round(5 * h / w)), cw = w / gx, ch = h / gy;
+    const pts = [], cols = [];
+    for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
+      pts.push([(i + 0.15 + R() * 0.7) * cw, (j + 0.15 + R() * 0.7) * ch]);
+      const l = 95 + R() * 90, warm = R() * 25; cols.push([l + warm, l + warm * 0.5, l - warm * 0.3]);
     }
-    for (let i = 0; i < n * 0.5; i++) { const px = R() * w, py = R() * h, r = R() < 0.9 ? 0.6 : 1.5; around((dx, dy) => { x.fillStyle = `hsl(${200 + R() * 60},80%,${70 + R() * 30}%)`; x.beginPath(); x.arc(px + dx, py + dy, r, 0, 7); x.fill(); }); }
-  } else { // Stone
-    x.fillStyle = '#2a2420'; x.fillRect(0, 0, w, h);
-    for (let i = 0; i < n * 0.45; i++) {
-      const px = R() * w, py = R() * h, rx = 2 + R() * w * 0.1, ry = rx * (0.6 + R() * 0.6), a = R() * 3, col = `hsl(${20 + R() * 25},${10 + R() * 20}%,${30 + R() * 40}%)`;
-      around((dx, dy) => { x.fillStyle = col; x.beginPath(); x.ellipse(px + dx, py + dy, rx, ry, a, 0, 7); x.fill();
-        x.strokeStyle = 'rgba(0,0,0,.45)'; x.lineWidth = 0.8; x.stroke(); });
+    const grain = fbmOf(w, h, 8, 4);
+    perPixel((px, py) => {
+      const ci = Math.floor(px / cw), cj = Math.floor(py / ch);
+      let d1 = 1e9, d2 = 1e9, best = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = ci + di, jj = cj + dj, wi = ((ii % gx) + gx) % gx, wj = ((jj % gy) + gy) % gy, k = wj * gx + wi;
+        const qx = pts[k][0] + (ii - wi) * cw, qy = pts[k][1] + (jj - wj) * ch;
+        const d = Math.hypot(px - qx, py - qy);
+        if (d < d1) { d2 = d1; d1 = d; best = k; } else if (d < d2) d2 = d;
+      }
+      const edge = d2 - d1, gr = grain(px, py);
+      if (edge < cw * 0.07) return [38 + gr * 30, 33 + gr * 25, 30 + gr * 20];
+      const round = Math.min(1, edge / (cw * 0.35)), m = (0.55 + 0.45 * round) * (0.7 + 0.6 * gr);
+      return cols[best].map(v => Math.min(255, v * m));
+    });
+  } else if (kind === 'Marble') {
+    const f = fbmOf(w, h, 3, 6), tint = [[235, 232, 238], [120, 110, 140], [70, 60, 90]];
+    perPixel((px, py) => {
+      const v = 0.5 + 0.5 * Math.sin(px / w * Math.PI * 6 + py / h * Math.PI * 4 + f(px, py) * 14);
+      const vein = Math.pow(1 - v, 5);
+      return mixc(mixc(tint[0], tint[1], f(px, py) * 0.6), tint[2], vein);
+    });
+  } else if (kind === 'Water') {
+    const f = fbmOf(w, h, 4, 5), g = fbmOf(w, h, 6, 4);
+    perPixel((px, py) => {
+      const ridge = 1 - Math.abs(2 * g(px, py) - 1), caustic = Math.pow(ridge, 7), depth = f(px, py);
+      return mixc(mixc([6, 40, 80], [20, 130, 170], depth), [215, 250, 255], caustic);
+    });
+  } else if (kind === 'Galaxy') {
+    const f = fbmOf(w, h, 3, 6), g = fbmOf(w, h, 5, 5);
+    perPixel((px, py) => {
+      const n = Math.pow(f(px, py), 2.2) * 2.2, hue = g(px, py);
+      let col = mixc([6, 8, 24], mixc([120, 40, 170], [40, 110, 210], hue), Math.min(1, n));
+      col = mixc(col, [255, 120, 200], Math.max(0, n - 0.9));
+      if (R() < 0.006) col = [255, 255, 255];
+      return col.map(v => Math.min(255, v));
+    });
+  } else { // Leaves
+    x.fillStyle = '#10240f'; x.fillRect(0, 0, w, h);
+    const around = fn => { for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) fn(dx, dy); };
+    const n = (w * h) / 60;
+    for (let i = 0; i < n; i++) {
+      const px = R() * w, py = R() * h, a = R() * Math.PI, L = w * (0.04 + R() * 0.07), hue = 85 + R() * 55, lit = 22 + R() * 38;
+      around((dx, dy) => {
+        x.save(); x.translate(px + dx, py + dy); x.rotate(a);
+        const gr = x.createLinearGradient(0, -L * 0.4, 0, L * 0.4);
+        gr.addColorStop(0, `hsl(${hue},55%,${lit + 12}%)`); gr.addColorStop(1, `hsl(${hue},55%,${lit - 8}%)`);
+        x.fillStyle = gr; x.beginPath(); x.moveTo(-L, 0); x.quadraticCurveTo(0, -L * 0.55, L, 0); x.quadraticCurveTo(0, L * 0.55, -L, 0); x.fill();
+        x.strokeStyle = `hsla(${hue},40%,${lit + 25}%,.6)`; x.lineWidth = Math.max(0.6, L * 0.05); x.beginPath(); x.moveTo(-L * 0.9, 0); x.lineTo(L * 0.9, 0); x.stroke();
+        x.restore();
+      });
     }
   }
   const data = new Uint32Array(x.getImageData(0, 0, w, h).data.buffer.slice(0));
   return { data, w, h };
 }
 
+const shiftMode = () => S.pattern === 'texture';
 function setupME() {
   const iw = innerWidth, ih = innerHeight;
-  gk = Math.max(1.5, Math.sqrt(iw * ih / 100000));
+  meProfile = shiftMode() ? 'hi' : 'lo';
+  // texture method: near-native resolution; linking method: lower resolution with 3x horizontal oversampling
+  if (meProfile === 'hi') { OS = 1; gk = Math.max(0.6, Math.sqrt(iw * ih / 420000)); }
+  else { OS = 3; gk = Math.max(1.5, Math.sqrt(iw * ih / 100000)); }
   gw = Math.round(iw / gk) * OS; gh = Math.round(ih / gk);
   rt?.dispose(); rt = new THREE.WebGLRenderTarget(gw, gh);
   rtC?.dispose(); rtC = new THREE.WebGLRenderTarget(gw, gh); rtC.texture.colorSpace = THREE.SRGBColorSpace;
   meCanvas.width = gw; meCanvas.height = gh;
+  meCanvas.style.imageRendering = meProfile === 'hi' ? 'auto' : 'auto';
   dbuf = new Uint8Array(gw * gh * 4); cbuf = new Uint8Array(gw * gh * 4);
   img = meCtx.createImageData(gw, gh); pix = new Uint32Array(img.data.buffer);
   same = new Int32Array(gw); zz = new Float32Array(gw);
@@ -710,6 +764,7 @@ function renderME(eye) {
     const tw = Math.max(12, Math.round(sepPx(0) / OS)), key = S.tex + tw + (S.photo ? S.photo.src : '');
     if (key !== ttKey) { ttile = drawTexture(S.tex, tw, Math.round(tw * 1.6)); ttKey = key; }
   }
+  if (shiftMode()) { shiftRows(); meCtx.putImageData(img, 0, 0); guideDots(); return; }
   const pal = S.pattern === 'stuck' ? palette() : null, PL = pal ? pal.length : 1;
   const mu = S.mu, E = 2 * repPx(), hsr = S.hsr;
   const lut = new Float32Array(256), zl = new Float32Array(256);
@@ -751,7 +806,27 @@ function renderME(eye) {
     }
   }
   meCtx.putImageData(img, 0, 0);
-
+  guideDots();
+}
+// Texture method (as used for printed Magic Eye art): start from one clean strip of texture in the middle
+// and copy it outward, each pixel taking the colour one depth-dependent separation away. Keeps the texture whole.
+function shiftRows() {
+  const lut = new Float32Array(256); for (let i = 0; i < 256; i++) lut[i] = sepPx(i / 255);
+  const T = ttile, tw = T.w, th = T.h, cx = gw >> 1;
+  const sepAt = (drow, x) => lut[dbuf[drow + Math.min(gw - 1, Math.max(0, x)) * 4]];
+  for (let y = 0; y < gh; y++) {
+    const drow = (gh - 1 - y) * gw * 4, orow = y * gw, trow = (y % th) * tw;
+    for (let x = cx; x < gw; x++) { // rightwards: copy from the left, using the depth midway between the two eye points
+      const s = Math.round(sepAt(drow, x - (sepAt(drow, x) >> 1)));
+      pix[orow + x] = x - s >= cx ? pix[orow + x - s] : T.data[trow + (x - cx) % tw];
+    }
+    for (let x = cx - 1; x >= 0; x--) { // leftwards: copy from the right
+      const s = Math.round(sepAt(drow, x + (sepAt(drow, x) >> 1)));
+      pix[orow + x] = x + s < gw ? pix[orow + x + s] : T.data[trow + (((x - cx) % tw) + tw) % tw];
+    }
+  }
+}
+function guideDots() {
   // Guide dots: one background repeat apart, near the top
   const sd = sepPx(0) * gk / OS, cy = 28;
   [-1, 1].forEach((side, i) => {
@@ -851,7 +926,7 @@ $('dots2').onchange = e => { S.dots = e.target.checked; };
 $('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).join('');
 $('themeSel').value = S.theme;
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
-$('patSel').onchange = e => { S.pattern = e.target.value; syncPanel(); };
+$('patSel').onchange = e => { S.pattern = e.target.value; setupME(); syncPanel(); };
 $('texSel').onchange = e => { S.tex = e.target.value; ttKey = ''; syncPanel(); };
 $('gr').oninput = e => { S.grain = +e.target.value; syncPanel(); };
 $('hsr').onchange = e => { S.hsr = e.target.checked; };
