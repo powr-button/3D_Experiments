@@ -900,7 +900,7 @@ const depthMat = new THREE.ShaderMaterial({
     void main(){ float n = clamp((vz - uBack) / uRange, 0.0, 1.0);
       gl_FragColor = vec4(n, on(lp, vd, 0.0), on(lp, vd, 57.0), (uSurf + 1.0) / 4.0); }`
 });
-let rt = null, rtC = null, gw = 0, gh = 0, gk = 1, dbuf, cbuf, img, pix, same, zz, lvl, tile, itile, ktile, ttile = null, ttKey = '';
+let rt = null, rtC = null, gw = 0, gh = 0, gk = 1, dbuf, cbuf, img, pix, same, zz, lvl, root, best, tile, itile, ktile, ttile = null, ttKey = '';
 const TW = 97, TH = 97;
 let OS = 3; // horizontal oversampling for the linking method; the texture method runs at near-native resolution instead
 let meProfile = '';
@@ -1076,7 +1076,7 @@ function setupME() {
   meCanvas.style.imageRendering = meProfile === 'hi' ? 'auto' : 'auto';
   dbuf = new Uint8Array(gw * gh * 4); cbuf = new Uint8Array(gw * gh * 4);
   img = meCtx.createImageData(gw, gh); pix = new Uint32Array(img.data.buffer);
-  same = new Int32Array(gw); zz = new Float32Array(gw); lvl = new Uint8Array(gw);
+  same = new Int32Array(gw); zz = new Float32Array(gw); lvl = new Uint8Array(gw); root = new Int32Array(gw); best = new Int32Array(gw);
   mF = new Float32Array(gw * gh); mC = new Float32Array(gw * gh); mT = new Float32Array(gw * gh);
   if (!tile) makeTile();
   ttKey = '';
@@ -1139,13 +1139,21 @@ function renderME(eye) {
     }
     // colour each chain from its right-most pixel
     const byLevel = S.pattern === 'dots';
-    for (let x = gw - 1; x >= 0; x--) {
-      if (byLevel) {
-        lvl[x] = same[x] !== x ? lvl[same[x]] : itile[(y % TH) * TW + (((x / OS) | 0) % TW)] % K;
+    if (byLevel) {
+      // Each chain of linked copies takes its dot from the copy nearest the screen centre (not the rightmost),
+      // so echo artifacts spread evenly both ways from the middle and only half as far.
+      const cx = gw >> 1;
+      for (let x = gw - 1; x >= 0; x--) root[x] = same[x] === x ? x : root[same[x]];
+      best.fill(-1);
+      for (let x = 0; x < gw; x++) { const r = root[x], b = best[r]; if (b < 0 || Math.abs(x - cx) < Math.abs(b - cx)) best[r] = x; }
+      for (let x = 0; x < gw; x++) {
+        lvl[x] = itile[(y % TH) * TW + (((best[root[x]] / OS) | 0) % TW)] % K;
         const mi = drow / 4 + x;
         pix[orow + x] = mixLevel(SP, lvl[x], mF[mi], mC[mi]);
-        continue;
       }
+      continue;
+    }
+    for (let x = gw - 1; x >= 0; x--) {
       if (same[x] !== x) { pix[orow + x] = pix[orow + same[x]]; continue; }
       const o = drow + x * 4, sf = surfOf(dbuf[o + 3]), empty = sf < 0, ti = (y % TH) * TW + (((x / OS) | 0) % TW);
       const ga = dbuf[o + 1] / 255, gb = dbuf[o + 2] / 255;
