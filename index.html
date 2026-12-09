@@ -68,8 +68,8 @@
     <p><b>3D modes:</b> Normal works with one eye closed. Crossed and Look-through show a stereo pair, one view per eye, that follows your head.</p>
     <p>Hold the screen still, move your head slowly, and make sure your face is well lit.</p>
     <div class="row">
-      <button class="primary" id="go">Start camera</button>
-      <button id="nocam">Try with drag instead</button>
+      <button class="primary" id="go">Start with head tracking</button>
+      <button id="nocam">Start without camera</button>
     </div>
     <div id="err"></div>
   </div>
@@ -80,8 +80,8 @@
 </div>
 <div id="hud">
   <div id="status"><span class="dot"></span>Idle</div>
-  <button id="lockBtn">Lock view</button>
-  <button id="modeBtn">Normal</button>
+  <button id="lockBtn" style="background:#3fd0ff;color:#04131a">Unlock view</button>
+  <button id="modeBtn">Magic Eye: crossed</button>
   <button id="panelBtn" aria-label="Settings">Settings</button>
 </div>
 
@@ -149,7 +149,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, floorTheme: 'Ember', ceilTheme: 'Ink', blend: 0.8, pattern: 'dots', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
+            stereo: 'me-cross', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: true, floorTheme: 'Ember', ceilTheme: 'Ink', blend: 0.8, pattern: 'dots', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -747,14 +747,16 @@ function buildWaves() {
   const sx = Math.max(W, H) * 2.4, sy = Math.max(W, H) * 2.4, seg = 110;
   const g = new THREE.PlaneGeometry(sx, sy, seg, seg);
   wv.base = g.attributes.position.array.slice(0);
-  wv.A = Math.min(W, H) * 0.32; wv.k = (Math.PI * 2) / (Math.min(W, H) * 1.1);
+  wv.A = Math.min(W, H) * 0.42; wv.k = (Math.PI * 2) / (Math.min(W, H) * 1.1);
   wv.mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x2f8fb8, roughness: 0.35, metalness: 0.1 }));
   wv.mesh.rotation.x = -0.45;        // top leans away, bottom comes toward you
   wv.mesh.position.set(0, 0, -D * 0.45);
   world.add(wv.mesh);
   wv.t = 0; updateWaves(0);
-  const back = -D * 0.45 - sy / 2 * Math.sin(0.45) - wv.A * 1.6, front = Math.min(W * 0.25, -D * 0.45 + sy / 2 * Math.sin(0.45) + wv.A * 1.6);
-  depthRange = { back: Math.max(back, -D * 1.4), range: front - Math.max(back, -D * 1.4) };
+  // visible half-height of the surface at its depth, seen from the usual viewing distance
+  const zc = -D * 0.45, vis = (H / 2) * (35 - zc) / 35 * 1.05, tilt = Math.sin(0.45);
+  const back = zc - vis * tilt - wv.A, front = zc + vis * tilt + wv.A;
+  depthRange = { back, range: front - back };
 }
 function updateWaves(dt) {
   if (S.scene !== 'waves' || !wv.mesh) return;
@@ -812,7 +814,7 @@ function build() {
   if (S.scene === 'cube') {
     // A large cube turning in the middle of the box; its front corners swing out past the screen
     const size = Math.min(W, H) * 0.5;
-    shp.R = Math.min(W, H) * 0.36;
+    shp.R = Math.min(W * 0.44, H * 0.36);
     spinner = new THREE.Mesh(shapeGeometry(shp.k, shp.R), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.5, side: THREE.DoubleSide }));
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(spinner.geometry, 15), new THREE.LineBasicMaterial({ color: 0xffffff }));
     edges.visible = !me; spinner.add(edges);
