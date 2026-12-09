@@ -74,7 +74,9 @@
   <label>Scene<select id="sceneSel">
     <option value="room">Room with targets</option>
     <option value="cube">Rotating cube</option>
+    <option value="maze">Walk through a maze</option>
   </select></label>
+  <label id="speedRow" hidden>Walking speed <span id="spdv"></span><input id="spd" type="range" min="0" max="2" step="0.05"></label>
   <h3 style="margin-top:14px">Display</h3>
   <label>Screen width <span id="wv"></span><input id="w" type="range" min="4" max="60" step="0.1"></label>
   <label>Camera field of view <span id="fv"></span><input id="f" type="range" min="40" max="100" step="1"></label>
@@ -119,7 +121,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic' };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6 };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -179,6 +181,91 @@ function stereoDefaults() {
   if (S.stereo === 'me-parallel') S.rep = Math.min(3.2, Ws / 4);
 }
 
+// ---------- Maze scene: walk through a random labyrinth ----------
+// The maze is a grid of cells. The viewer walks from cell centre to cell centre; the maze is moved and
+// turned around the viewer, so the screen always looks straight down the corridor ahead.
+const mz = { N: 11, open: null, path: [], s: 0, cell: 10, root: null, inner: null };
+function genMaze() {
+  const N = mz.N, open = Array.from({ length: N * N }, () => [false, false, false, false]); // E,S,W,N
+  const seen = new Uint8Array(N * N), stack = [0]; seen[0] = 1;
+  const DIRS = [[1, 0, 0, 2], [0, 1, 1, 3], [-1, 0, 2, 0], [0, -1, 3, 1]];
+  while (stack.length) {
+    const c = stack[stack.length - 1], ci = c % N, cj = (c / N) | 0;
+    const opts = DIRS.filter(([dx, dy]) => { const i = ci + dx, j = cj + dy; return i >= 0 && j >= 0 && i < N && j < N && !seen[j * N + i]; });
+    if (!opts.length) { stack.pop(); continue; }
+    const [dx, dy, d, back] = opts[(Math.random() * opts.length) | 0];
+    const n = (cj + dy) * N + ci + dx;
+    open[c][d] = true; open[n][back] = true; seen[n] = 1; stack.push(n);
+  }
+  mz.open = open; mz.path = [{ i: 0, j: 0 }]; mz.s = 0;
+}
+function extendPath() {
+  const N = mz.N, P = mz.path, cur = P[P.length - 1], prev = P[P.length - 2];
+  const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const nb = DIRS.map(([dx, dy], d) => mz.open[cur.j * N + cur.i][d] ? { i: cur.i + dx, j: cur.j + dy } : null)
+    .filter(c => c && !(prev && c.i === prev.i && c.j === prev.j));
+  P.push(nb.length ? nb[(Math.random() * nb.length) | 0] : prev); // dead end: turn round
+}
+const angOf = (a, b) => Math.atan2(b.i - a.i, -(b.j - a.j));
+const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+const ease = x => x * x * (3 - 2 * x);
+function updateMaze(dt) {
+  if (!mz.root) return;
+  mz.s += S.speed * dt;
+  while (mz.path.length < mz.s + 4) extendPath();
+  if (mz.path.length > 400 && mz.s > 50) { mz.path.splice(0, 40); mz.s -= 40; }
+  const P = mz.path, i = Math.floor(mz.s), t = mz.s - i;
+  const a = P[i], b = P[i + 1], c = P[i + 2];
+  const px = a.i + (b.i - a.i) * t, pz = a.j + (b.j - a.j) * t;
+  const h = angOf(a, b);
+  let head = h;
+  if (t > 0.6) head = h + 0.5 * wrapA(angOf(b, c) - h) * ease((t - 0.6) / 0.4);
+  else if (t < 0.4 && i > 0) head = h - 0.5 * wrapA(h - angOf(P[i - 1], a)) * ease((0.4 - t) / 0.4);
+  mz.root.rotation.y = head;
+  mz.inner.position.set(-px * mz.cell, 0, -pz * mz.cell);
+}
+function checkerTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#1d2433'; x.fillRect(0, 0, 128, 128);
+  x.fillStyle = '#2d3a55'; x.fillRect(0, 0, 64, 64); x.fillRect(64, 64, 64, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.NearestFilter; return t;
+}
+function buildMaze() {
+  if (!mz.open) genMaze();
+  const N = mz.N, cell = mz.cell = W * 1.25, wallH = H * 1.8, floorY = -H * 0.62, th = cell * 0.08;
+  D = cell * 4.2;
+  depthRange = { back: -D, range: D };
+  mz.root = new THREE.Group(); mz.inner = new THREE.Group();
+  mz.root.add(mz.inner); world.add(mz.root);
+
+  const ft = checkerTexture(); ft.repeat.set(N, N);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(N * cell, N * cell), new THREE.MeshStandardMaterial({ map: ft, roughness: 0.9 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.set((N - 1) / 2 * cell, floorY, (N - 1) / 2 * cell);
+  mz.inner.add(floor);
+
+  // Wall segments: east and south side of every closed cell edge, plus the outer west and north borders
+  const segs = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const o = mz.open[j * N + i];
+    if (!o[0]) segs.push([(i + 0.5) * cell, j * cell, true]);
+    if (!o[1]) segs.push([i * cell, (j + 0.5) * cell, false]);
+    if (i === 0) segs.push([-0.5 * cell, j * cell, true]);
+    if (j === 0) segs.push([i * cell, -0.5 * cell, false]);
+  }
+  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.7 }), segs.length);
+  const m = new THREE.Matrix4(), col = new THREE.Color();
+  segs.forEach(([x, z, alongZ], k) => {
+    m.makeScale(alongZ ? th : cell + th, wallH, alongZ ? cell + th : th).setPosition(x, floorY + wallH / 2, z);
+    walls.setMatrixAt(k, m);
+    walls.setColorAt(k, col.setHSL(0.52 + 0.12 * Math.sin(x * 0.07 + z * 0.05), 0.55, 0.42 + 0.12 * Math.cos(x * 0.05 - z * 0.08)));
+  });
+  mz.inner.add(walls);
+  spinner = null;
+  updateMaze(0);
+}
+
 function build() {
   scene.remove(world); disposeAll(world);
   world = new THREE.Group();
@@ -187,6 +274,8 @@ function build() {
   const me = isME();
   D = Math.max(W, H) * S.depth;
   const x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
+  mz.root = null;
+  if (S.scene === 'maze') { buildMaze(); scene.add(world); syncPanel(); return; }
 
   // Wireframe box behind the window
   const p = [];
@@ -340,7 +429,7 @@ const meCanvas = $('me'), meCtx = meCanvas.getContext('2d');
 const depthMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
   uniforms: { uBack: { value: -20 }, uRange: { value: 24 } },
-  vertexShader: 'varying float vz; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vz = w.z; gl_Position = projectionMatrix * viewMatrix * w; }',
+  vertexShader: 'varying float vz; void main(){ vec4 p = vec4(position,1.0);\n#ifdef USE_INSTANCING\n p = instanceMatrix * p;\n#endif\n vec4 w = modelMatrix * p; vz = w.z; gl_Position = projectionMatrix * viewMatrix * w; }',
   fragmentShader: 'uniform float uBack; uniform float uRange; varying float vz; void main(){ float n = clamp((vz - uBack) / uRange, 0.0, 1.0); gl_FragColor = vec4(n, n, n, 1.0); }'
 });
 let rt = null, gw = 0, gh = 0, gk = 1, dbuf, img, pix, same, tile;
@@ -446,8 +535,10 @@ function render() {
 }
 
 const clock = new THREE.Clock();
+let lastT = 0;
 function loop() {
-  const t = clock.getElapsedTime();
+  const t = clock.getElapsedTime(), dt = Math.min(0.1, t - lastT); lastT = t;
+  updateMaze(dt);
   track();
   if (mode === 'drag' && auto) setMid(Math.sin(t * 0.7) * Ws * 0.5, Math.cos(t * 0.5) * Hs * 0.25, 32);
   if (mode === 'none') setMid(Math.sin(t * 0.4) * Ws * 0.4, Math.cos(t * 0.3) * Hs * 0.15, 36);
@@ -482,6 +573,7 @@ function syncPanel() {
   $('pw').value = S.rep; $('pwv').textContent = S.rep.toFixed(1) + ' cm';
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
+  $('speedRow').hidden = S.scene !== 'maze'; $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
   $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = !isPair(); $('meCtl').hidden = !isME();
 }
 $('pw').oninput = e => { S.rep = +e.target.value; syncPanel(); };
@@ -491,6 +583,7 @@ $('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).
 $('themeSel').value = S.theme;
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
 $('sceneSel').onchange = e => { S.scene = e.target.value; build(); };
+$('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
 const closePanel = () => { $('panel').hidden = true; };
 $('closePanel').onclick = closePanel;
 // Tap anywhere outside the panel (and not on the Settings button) to close it
