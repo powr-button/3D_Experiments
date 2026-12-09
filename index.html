@@ -113,7 +113,7 @@
     </select></label>
     <label id="photoRow">Choose a photo <input type="file" accept="image/*" id="photoIn" style="width:100%;margin-top:4px"></label>
     <label id="themeRow">Dot colours<select id="themeSel"></select></label>
-    <label id="grainRow">Detail size <span id="grv"></span><input id="gr" type="range" min="0.05" max="0.6" step="0.01"></label>
+    <label id="grainRow">Detail size <span id="grv"></span><input id="gr" type="range" min="0.1" max="1" step="0.02"></label>
     <label><input type="checkbox" id="hsr" checked> Clean edges</label>
     <label>Pattern repeat width <span id="pwv"></span><input id="pw" type="range" min="1.5" max="10" step="0.1"></label>
     <label>Depth strength <span id="muv"></span><input id="mu" type="range" min="0.1" max="0.5" step="0.01"></label>
@@ -136,7 +136,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, pattern: 'scene', tex: 'Stone', grain: 0.15, hsr: true, photo: null };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, pattern: 'scene', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -718,7 +718,7 @@ function drawTexture(kind, w, h) {
   return { data, w, h };
 }
 
-const shiftMode = () => S.pattern === 'texture';
+const shiftMode = () => S.pattern !== 'dots'; // everything except classic dots uses the strip-copy method
 function setupME() {
   const iw = innerWidth, ih = innerHeight;
   meProfile = shiftMode() ? 'hi' : 'lo';
@@ -745,7 +745,7 @@ function renderME(eye) {
   depthMat.uniforms.uBack.value = depthRange.back; depthMat.uniforms.uRange.value = depthRange.range;
   project(eye);
   // distance from the virtual eye to the screen plane, and the feature size there, in world units
-  depthMat.uniforms.uRef.value = cam.position.z; depthMat.uniforms.uScale.value = S.grain / S.zoom;
+  depthMat.uniforms.uRef.value = cam.position.z; depthMat.uniforms.uScale.value = S.grain; // feature size as it appears on the screen, in cm
   const bg = scene.background;
   renderer.setScissorTest(false);
   if (S.pattern === 'scene') {
@@ -810,19 +810,31 @@ function renderME(eye) {
 }
 // Texture method (as used for printed Magic Eye art): start from one clean strip of texture in the middle
 // and copy it outward, each pixel taking the colour one depth-dependent separation away. Keeps the texture whole.
+// For the surface styles the middle seed strip is coloured from the surfaces themselves (anchored noise or
+// scene colours), so the pattern follows the walls and objects while staying continuous.
 function shiftRows() {
   const lut = new Float32Array(256); for (let i = 0; i < 256; i++) lut[i] = sepPx(i / 255);
-  const T = ttile, tw = T.w, th = T.h, cx = gw >> 1;
+  const T = ttile || { w: 1, h: 1, data: [0] }, tw = T.w, th = T.h, cx = gw >> 1;
+  const pat = S.pattern, pal = pat === 'stuck' ? palette() : null, PL = pal ? pal.length : 1;
+  const seed = (y, x, drow, trow) => {
+    if (pat === 'texture') return T.data[trow + (((x - cx) % tw) + tw) % tw];
+    const o = drow + x * 4, empty = dbuf[o + 3] < 128, ti = (y % TH) * TW + (x % TW);
+    const ga = dbuf[o + 1] / 255, gb = dbuf[o + 2] / 255;
+    if (pat === 'stuck') return empty ? tile[ti] : pal[((ga * 7 + gb * 5) | 0) % PL];
+    const k = empty ? ktile[ti] : Math.min(1, Math.max(0, (ga - 0.5) * 2.2 + 0.5 + (gb - 0.5) * 0.8));
+    const m = 0.35 + 1.05 * k, lift = 30 * k;
+    return abgr(Math.min(255, cbuf[o] * m + lift) | 0, Math.min(255, cbuf[o + 1] * m + lift) | 0, Math.min(255, cbuf[o + 2] * m + lift) | 0);
+  };
   const sepAt = (drow, x) => lut[dbuf[drow + Math.min(gw - 1, Math.max(0, x)) * 4]];
   for (let y = 0; y < gh; y++) {
     const drow = (gh - 1 - y) * gw * 4, orow = y * gw, trow = (y % th) * tw;
     for (let x = cx; x < gw; x++) { // rightwards: copy from the left, using the depth midway between the two eye points
       const s = Math.round(sepAt(drow, x - (sepAt(drow, x) >> 1)));
-      pix[orow + x] = x - s >= cx ? pix[orow + x - s] : T.data[trow + (x - cx) % tw];
+      pix[orow + x] = x - s >= cx ? pix[orow + x - s] : seed(y, x, drow, trow);
     }
     for (let x = cx - 1; x >= 0; x--) { // leftwards: copy from the right
       const s = Math.round(sepAt(drow, x + (sepAt(drow, x) >> 1)));
-      pix[orow + x] = x + s < gw ? pix[orow + x + s] : T.data[trow + (((x - cx) % tw) + tw) % tw];
+      pix[orow + x] = x + s < gw ? pix[orow + x + s] : seed(y, x, drow, trow);
     }
   }
 }
