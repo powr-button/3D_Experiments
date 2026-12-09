@@ -81,6 +81,7 @@
   <label>Screen width <span id="wv"></span><input id="w" type="range" min="4" max="60" step="0.1"></label>
   <label>Camera field of view <span id="fv"></span><input id="f" type="range" min="40" max="100" step="1"></label>
   <label>Box depth <span id="dv"></span><input id="d" type="range" min="0.4" max="3" step="0.1"></label>
+  <label>Wide angle <span id="zmv"></span><input id="zm" type="range" min="1" max="6" step="0.1"></label>
   <label>Exaggerate head motion <span id="gv"></span><input id="g" type="range" min="1" max="3" step="0.1"></label>
   <div id="monoCtl">
     <label>Track<select id="eyeSel">
@@ -121,7 +122,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6 };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1 };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -344,10 +345,12 @@ function build() {
 
 // Off-axis projection for one eye looking through a W x H window centred on the origin
 function project(e) {
-  const z = Math.max(e.z, 4);
-  const n = 0.5, f = z + D * 3 + 50, k = n / z;
-  cam.position.set(e.x, e.y, z); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
-  cam.projectionMatrix.makePerspective((-W / 2 - e.x) * k, (W / 2 - e.x) * k, (H / 2 - e.y) * k, (-H / 2 - e.y) * k, n, f);
+  // Wide angle: move the virtual eye closer to the window (same direction), which widens the view
+  const zm = S.zoom, ex = e.x / zm, ey = e.y / zm;
+  const z = Math.max(e.z / zm, 2);
+  const n = Math.min(0.5, z * 0.1), f = z + D * 3 + 50, k = n / z;
+  cam.position.set(ex, ey, z); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
+  cam.projectionMatrix.makePerspective((-W / 2 - ex) * k, (W / 2 - ex) * k, (H / 2 - ey) * k, (-H / 2 - ey) * k, n, f);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
   scene.fog.near = z; scene.fog.far = z + D * 2.2;
 }
@@ -573,6 +576,7 @@ function syncPanel() {
   $('pw').value = S.rep; $('pwv').textContent = S.rep.toFixed(1) + ' cm';
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
+  $('zm').value = S.zoom; $('zmv').textContent = S.zoom.toFixed(1) + '×';
   $('speedRow').hidden = S.scene !== 'maze'; $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
   $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = !isPair(); $('meCtl').hidden = !isME();
 }
@@ -582,7 +586,8 @@ $('dots2').onchange = e => { S.dots = e.target.checked; };
 $('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).join('');
 $('themeSel').value = S.theme;
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
-$('sceneSel').onchange = e => { S.scene = e.target.value; build(); };
+$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = S.scene === 'maze' ? 3.5 : 1; build(); };
+$('zm').oninput = e => { S.zoom = +e.target.value; syncPanel(); };
 $('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
 const closePanel = () => { $('panel').hidden = true; };
 $('closePanel').onclick = closePanel;
