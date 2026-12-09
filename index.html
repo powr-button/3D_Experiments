@@ -26,7 +26,7 @@
   .dot.on{background:#3ddc84}.dot.off{background:var(--hot)}
   #panel{position:fixed;right:10px;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(330px,calc(100% - 20px));max-height:calc(100% - 80px);overflow:auto;background:rgba(20,25,36,.95);border:1px solid #2c3548;border-radius:14px;padding:14px;z-index:4}
   [hidden]{display:none!important}
-  canvas#me{position:fixed;inset:0;width:100%;height:100%;display:none;image-rendering:pixelated;z-index:1}
+  canvas#me{position:fixed;inset:0;width:100%;height:100%;display:none;image-rendering:auto;z-index:1}
   #panel .top{display:flex;justify-content:space-between;align-items:center;position:sticky;top:-14px;margin:-14px -14px 0;padding:8px 8px 8px 14px;background:rgba(20,25,36,.98);border-radius:14px 14px 0 0}
   #panel .top b{font-size:15px}
   #panel h3{margin:4px 0 0;font-size:13px;color:var(--acc);font-weight:600}
@@ -205,7 +205,9 @@ function build() {
 
   // Solid room walls: only used by Magic Eye, where depth needs surfaces rather than lines
   const wall = (w, h, pos, rot) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h)); m.position.set(...pos); m.rotation.set(...rot); world.add(m); };
-  if (me) wall(W, H, [0, 0, -D], [0, 0, 0]);
+  // Depth range the Magic Eye maps onto its separation range (back plane .. nearest point)
+  depthRange = { back: -D, range: D + 0.4 * W };
+  if (me && S.scene !== 'cube') wall(W, H, [0, 0, -D], [0, 0, 0]);
   const r = Math.min(W, H) * 0.1;
 
   if (S.scene === 'cube') {
@@ -215,7 +217,11 @@ function build() {
     spinner = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), cols.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 })));
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(spinner.geometry), new THREE.LineBasicMaterial({ color: 0xffffff }));
     edges.visible = !me; spinner.add(edges);
-    spinner.position.set(0, 0, -D * 0.25);
+    const cz = -D * 0.25;
+    spinner.position.set(0, 0, cz);
+    // Tight depth range around the cube, with a backdrop just behind it, so the cube gets all the depth levels
+    depthRange = { back: cz - size * 1.0, range: size * 1.9 };
+    if (me) wall(W, H, [0, 0, depthRange.back], [0, 0, 0]);
     world.add(spinner);
     scene.add(world);
     syncPanel();
@@ -339,6 +345,8 @@ const depthMat = new THREE.ShaderMaterial({
 });
 let rt = null, gw = 0, gh = 0, gk = 1, dbuf, img, pix, same, tile;
 const TW = 97, TH = 97;
+const OS = 3; // horizontal oversampling: 3x finer separation steps = smoother depth
+let depthRange = { back: -20, range: 24 };
 function makeTile() {
   // Canvas pixels are written as 32-bit little-endian ABGR
   const pal = THEMES[S.theme].map(h => { const v = parseInt(h.slice(1), 16); return (0xff000000 | ((v & 0xff) << 16) | (v & 0xff00) | (v >> 16)) >>> 0; });
@@ -347,8 +355,8 @@ function makeTile() {
 }
 function setupME() {
   const iw = innerWidth, ih = innerHeight;
-  gk = Math.max(1.5, Math.sqrt(iw * ih / 140000));
-  gw = Math.round(iw / gk); gh = Math.round(ih / gk);
+  gk = Math.max(1.5, Math.sqrt(iw * ih / 100000));
+  gw = Math.round(iw / gk) * OS; gh = Math.round(ih / gk);
   rt?.dispose(); rt = new THREE.WebGLRenderTarget(gw, gh);
   meCanvas.width = gw; meCanvas.height = gh;
   dbuf = new Uint8Array(gw * gh * 4);
@@ -359,12 +367,11 @@ function setupME() {
 // Separation (in low-res pixels) for a nearness value n (0 = back wall, 1 = nearest)
 function sepPx(n) {
   const z = S.stereo === 'me-cross' ? 1 - n : n; // crossed viewing flips depth
-  const P = S.rep * S.pxPerCm / gk;
+  const P = S.rep * S.pxPerCm / gk * OS;
   return P * (1 - S.mu * z) / (1 - S.mu * z / 2);
 }
 function renderME(eye) {
-  const pop = 0.4 * W;
-  depthMat.uniforms.uBack.value = -D; depthMat.uniforms.uRange.value = D + pop;
+  depthMat.uniforms.uBack.value = depthRange.back; depthMat.uniforms.uRange.value = depthRange.range;
   project(eye);
   const bg = scene.background;
   scene.background = null; scene.overrideMaterial = depthMat;
@@ -388,12 +395,12 @@ function renderME(eye) {
       }
       same[left] = right;
     }
-    for (let x = gw - 1; x >= 0; x--) pix[orow + x] = same[x] === x ? tile[trow + (x % TW)] : pix[orow + same[x]];
+    for (let x = gw - 1; x >= 0; x--) pix[orow + x] = same[x] === x ? tile[trow + (((x / OS) | 0) % TW)] : pix[orow + same[x]];
   }
   meCtx.putImageData(img, 0, 0);
 
   // Guide dots: one background repeat apart, near the top
-  const s = sepPx(0) * gk, cy = 28;
+  const s = sepPx(0) * gk / OS, cy = 28;
   [-1, 1].forEach((side, i) => {
     const d = $('gd' + i);
     d.style.display = S.dots ? 'block' : 'none';
