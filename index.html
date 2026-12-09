@@ -22,6 +22,15 @@
   #status{flex:1;background:rgba(20,25,36,.8);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #status b{color:var(--ink);font-weight:600}
   #modeBtn{background:#24304a;font-weight:600;white-space:nowrap}
+  @media (max-width:600px){
+    #hud{flex-wrap:wrap;gap:6px}
+    #status{flex-basis:100%;padding:7px 10px;font-size:12px}
+    #hud button{flex:1 1 0;padding:8px 6px;font-size:14px;white-space:normal;line-height:1.15}
+    #modeBtn{flex-grow:1.6!important}
+    #panel{bottom:calc(max(10px,env(safe-area-inset-bottom)) + 100px)}
+    #nav{bottom:calc(max(10px,env(safe-area-inset-bottom)) + 100px)!important}
+    #hint{bottom:calc(max(10px,env(safe-area-inset-bottom)) + 102px)}
+  }
   .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:6px;vertical-align:1px}
   .dot.on{background:#3ddc84}.dot.off{background:var(--hot)}
   #panel{position:fixed;right:10px;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(330px,calc(100% - 20px));max-height:calc(100% - 80px);overflow:auto;background:rgba(20,25,36,.95);border:1px solid #2c3548;border-radius:14px;padding:14px;z-index:4}
@@ -235,6 +244,12 @@ function extendPath() {
   P.push(nb.length ? nb[(Math.random() * nb.length) | 0] : prev); // dead end: turn round
 }
 const angOf = (a, b) => Math.atan2(b.i - a.i, -(b.j - a.j));
+// Corridor size for the walking scenes. Landscape: a bit wider than the screen. Portrait: sized from the
+// screen height so halls aren't tall narrow slots.
+function corridor() {
+  if (W >= H) return { cell: W * 1.25, floorY: -H * 0.62, wallH: H * 1.8, rampH: H * 0.45 };
+  return { cell: Math.max(W * 1.25, H * 0.9), floorY: -H * 0.55, wallH: H * 1.15, rampH: H * 0.25 };
+}
 // how far the virtual eye sits behind the screen; the walking scenes put the eye (not the screen) on the path
 const eyeOff = () => Math.max(1, ((eL.z + eR.z) / 2) / S.zoom);
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -280,7 +295,7 @@ function stoneTexture() {
 }
 function buildMaze() {
   if (!mz.open) genMaze();
-  const N = mz.N, cell = mz.cell = W * 1.25, wallH = H * 1.8, floorY = -H * 0.62, th = cell * 0.08;
+  const cd = corridor(), N = mz.N, cell = mz.cell = cd.cell, wallH = cd.wallH, floorY = cd.floorY, th = cell * 0.08;
   D = cell * 4.2;
   depthRange = { back: -D, range: D };
   mz.root = new THREE.Group(); mz.inner = new THREE.Group();
@@ -408,7 +423,7 @@ function genSegment() {
   buildChunk(start, hl.samples.length - 1);
 }
 function buildChunk(i0, i1) {
-  const c = hl.cell, w = c / 2, fy = -H * 0.62, cy = fy + H * 1.8;
+  const cd = corridor(), c = hl.cell, w = c / 2, fy = cd.floorY, cy = fy + cd.wallH;
   const strips = { floor: [], ceil: [], wall: [] };
   const fwd = new THREE.Vector3(), rt = new THREE.Vector3(), up = new THREE.Vector3(), P = new THREE.Vector3();
   const corners = [];
@@ -468,7 +483,7 @@ function updateHalls(dt) {
   hl.root.matrix.copy(M.invert()); hl.root.matrixWorldNeedsUpdate = true;
 }
 function buildHalls() {
-  hl.cell = W * 1.25; hl.ds = hl.cell * 0.2;
+  hl.cell = corridor().cell; hl.ds = hl.cell * 0.2;
   D = hl.cell * 5;
   depthRange = { back: -D, range: D };
   hl.kind = S.scene === 'tube' ? 'tube' : 'halls'; hl.yr = 0;
@@ -538,8 +553,8 @@ function arrowShape(s) {
 }
 function buildExplore() {
   if (!ex.open) genExplore();
-  const N = ex.N, C = N + 1, cell = ex.cell = W * 1.25, wallH = H * 1.8, th = cell * 0.08;
-  ex.rampH = H * 0.45; ex.eyeY = H * 0.62;
+  const cd = corridor(), N = ex.N, C = N + 1, cell = ex.cell = cd.cell, wallH = cd.wallH, th = cell * 0.08;
+  ex.rampH = cd.rampH; ex.eyeY = -cd.floorY;
   D = cell * 4.5;
   const pop = Math.min(W, H) * 0.35;
   depthRange = { back: -D, range: D + pop };
@@ -1243,7 +1258,7 @@ $('photoIn').onchange = e => {
   const f = e.target.files?.[0]; if (!f) return;
   const im = new Image(); im.onload = () => { S.photo = im; ttKey = ''; }; im.src = URL.createObjectURL(f);
 };
-$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = ['maze', 'halls', 'tube', 'explore'].includes(S.scene) ? 3.5 : 1; $('nav').hidden = S.scene !== 'explore'; build(); };
+$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = ['maze', 'halls', 'tube', 'explore'].includes(S.scene) ? (innerHeight > innerWidth ? 4.5 : 3.5) : 1; $('nav').hidden = S.scene !== 'explore'; build(); };
 $('zm').oninput = e => { S.zoom = +e.target.value; syncPanel(); };
 $('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
 const closePanel = () => { $('panel').hidden = true; };
