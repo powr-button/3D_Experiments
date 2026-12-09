@@ -7,28 +7,33 @@
 <style>
   :root{--bg:#0b0d12;--ink:#e9eef5;--dim:#8a96a8;--acc:#3fd0ff;--hot:#ff4d5e}
   *{box-sizing:border-box}
-  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
+  html,body{margin:0;height:100%;background:#05060a;color:var(--ink);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
   canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
   button,select{font:inherit;color:var(--ink);background:#1b2130;border:1px solid #2c3548;border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer}
   button.primary{background:var(--acc);color:#04131a;border:0;font-weight:600}
-  #start{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:rgba(11,13,18,.88);z-index:5}
-  #start .card{max-width:420px;text-align:left}
+  #start{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:rgba(11,13,18,.9);z-index:5;overflow:auto}
+  #start .card{max-width:440px}
   #start h1{font-size:28px;line-height:1.1;margin:0 0 10px}
-  #start p{color:var(--dim);margin:0 0 14px}
-  #start .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  #start p{color:var(--dim);margin:0 0 12px}
+  #start .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
   #err{color:var(--hot);min-height:1.4em;margin-top:12px}
   #hud{position:fixed;left:10px;right:10px;bottom:max(10px,env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;z-index:3;pointer-events:none}
   #hud>*{pointer-events:auto}
   #status{flex:1;background:rgba(20,25,36,.8);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #status b{color:var(--ink);font-weight:600}
+  #modeBtn{background:#24304a;font-weight:600;white-space:nowrap}
   .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:6px;vertical-align:1px}
   .dot.on{background:#3ddc84}.dot.off{background:var(--hot)}
-  #panel{position:fixed;right:10px;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(320px,calc(100% - 20px));background:rgba(20,25,36,.94);border:1px solid #2c3548;border-radius:14px;padding:14px;z-index:4}
+  #panel{position:fixed;right:10px;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(330px,calc(100% - 20px));max-height:calc(100% - 80px);overflow:auto;background:rgba(20,25,36,.95);border:1px solid #2c3548;border-radius:14px;padding:14px;z-index:4}
+  #panel h3{margin:4px 0 0;font-size:13px;color:var(--acc);font-weight:600}
   #panel label{display:block;font-size:13px;color:var(--dim);margin:10px 0 2px}
   #panel label span{float:right;color:var(--ink)}
   #panel input[type=range]{width:100%;accent-color:var(--acc)}
   #panel select{width:100%;min-height:40px;padding:6px 10px}
   #panel .tip{font-size:12px;color:var(--dim);margin-top:10px}
+  #hint{position:fixed;left:50%;top:max(10px,env(safe-area-inset-top));transform:translateX(-50%);width:min(560px,calc(100% - 20px));background:rgba(20,25,36,.92);border-radius:12px;padding:10px 14px;font-size:13px;z-index:3;transition:opacity .6s;pointer-events:none}
+  #hint.hide{opacity:0}
+  .gdot{position:fixed;left:0;top:0;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:#fff;z-index:2;display:none;pointer-events:none}
   video#v{position:fixed;top:max(10px,env(safe-area-inset-top));right:10px;width:96px;border-radius:10px;transform:scaleX(-1);opacity:.85;z-index:3;display:none}
   video#v.show{display:block}
 </style>
@@ -36,12 +41,15 @@
 <body>
 <canvas id="c"></canvas>
 <video id="v" playsinline muted></video>
+<div class="gdot" id="gd0"></div><div class="gdot" id="gd1"></div>
+<div id="hint" class="hide"></div>
 
 <div id="start">
   <div class="card">
     <h1>Look through your screen</h1>
     <p>The front camera finds your eyes and redraws the scene from where you are, so the screen acts like a window into a box behind it.</p>
-    <p>For the strongest effect, <b>close one eye</b>, hold the screen still and move your head slowly. Make sure your face is well lit.</p>
+    <p><b>3D modes:</b> Normal works with one eye closed. Crossed and Look-through show a stereo pair, one view per eye, that follows your head.</p>
+    <p>Hold the screen still, move your head slowly, and make sure your face is well lit.</p>
     <div class="row">
       <button class="primary" id="go">Start camera</button>
       <button id="nocam">Try with drag instead</button>
@@ -52,19 +60,31 @@
 
 <div id="hud">
   <div id="status"><span class="dot"></span>Idle</div>
+  <button id="modeBtn">Normal</button>
   <button id="panelBtn" aria-label="Settings">Settings</button>
 </div>
 
 <div id="panel" hidden>
+  <h3>Display</h3>
   <label>Screen width <span id="wv"></span><input id="w" type="range" min="4" max="60" step="0.1"></label>
   <label>Camera field of view <span id="fv"></span><input id="f" type="range" min="40" max="100" step="1"></label>
   <label>Box depth <span id="dv"></span><input id="d" type="range" min="0.4" max="3" step="0.1"></label>
-  <label>Exaggerate motion <span id="gv"></span><input id="g" type="range" min="1" max="3" step="0.1"></label>
-  <label>Track<select id="eyeSel">
-    <option value="both">Midpoint between eyes</option>
-    <option value="left">Left eye (close your right)</option>
-    <option value="right">Right eye (close your left)</option>
-  </select></label>
+  <label>Exaggerate head motion <span id="gv"></span><input id="g" type="range" min="1" max="3" step="0.1"></label>
+  <div id="monoCtl">
+    <label>Track<select id="eyeSel">
+      <option value="both">Midpoint between eyes</option>
+      <option value="left">Left eye (close your right)</option>
+      <option value="right">Right eye (close your left)</option>
+    </select></label>
+  </div>
+  <div id="stereoCtl" hidden>
+    <h3 style="margin-top:14px">Stereo pair</h3>
+    <label>View size <span id="vsv"></span><input id="vs" type="range" min="2" max="30" step="0.1"></label>
+    <label>Gap between views <span id="spv"></span><input id="sp" type="range" min="0" max="20" step="0.1"></label>
+    <label>Stereo strength <span id="sgv"></span><input id="sg" type="range" min="0" max="2.5" step="0.05"></label>
+    <label><input type="checkbox" id="dots" checked> Show guide dots</label>
+    <div class="tip">Look-through: keep the two view centres closer together than your eyes (about 6 cm). Crossed: any size works; bigger gaps need more crossing. If the 3D feels inside-out, you're using the other method. Switch modes.</div>
+  </div>
   <label><input type="checkbox" id="prev"> Show camera preview</label>
   <div class="tip">Set screen width to the real width of your display in cm. If depth feels off when you move closer or farther away, adjust field of view.</div>
 </div>
@@ -73,18 +93,29 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
-const IPD = 6.3; // average distance between pupils, cm
+const IPD = 6.3; // average distance between eye centres, cm
 
 const $ = id => document.getElementById(id);
 const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width, screen.height) < 600;
 
-// Settings. World units are centimetres; the screen is the plane z = 0, centred on the origin.
-const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both' };
-let W = 10, H = 18, D = 20;
+// World units are centimetres. The real screen is the plane z = 0, centred on the origin.
+// In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
+const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true };
+const MODES = ['mono', 'cross', 'parallel'];
+const LABEL = { mono: 'Normal', cross: 'Crossed', parallel: 'Look-through' };
+const HINT = {
+  mono: 'Normal mode: close one eye for the strongest effect and move your head slowly.',
+  cross: 'Crossed: cross your eyes until the two views overlap into one in the middle. The two white dots become three. Keep the middle one steady, then let the scene come into focus.',
+  parallel: 'Look-through: relax your eyes as if looking at something behind the phone, for example a reflection in the glass, until the two views merge in the middle.'
+};
+let Ws = 10, Hs = 18;   // real screen size, cm
+let W = 10, H = 18, D = 20; // size of the window the scene is built for, cm
 
 // Renderer and scene
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x05060a);
 const BG = 0x0b0d12;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(BG);
@@ -98,11 +129,9 @@ let spinner = null;
 function targetTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 256;
   const x = c.getContext('2d');
-  const rings = ['#ff4d5e', '#ffffff', '#ff4d5e', '#ffffff', '#ff4d5e'];
-  rings.forEach((col, i) => { x.fillStyle = col; x.beginPath(); x.arc(128, 128, 128 - i * 25.6, 0, Math.PI * 2); x.fill(); });
+  ['#ff4d5e', '#ffffff', '#ff4d5e', '#ffffff', '#ff4d5e'].forEach((col, i) => { x.fillStyle = col; x.beginPath(); x.arc(128, 128, 128 - i * 25.6, 0, Math.PI * 2); x.fill(); });
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-
 function disposeAll(g) {
   g.traverse(o => {
     o.geometry?.dispose();
@@ -111,18 +140,24 @@ function disposeAll(g) {
   });
 }
 
+function stereoDefaults() {
+  if (S.stereo === 'cross') { S.viewW = Math.min(Ws * 0.44, Hs * 0.85, 14); S.gap = S.viewW * 0.1; }
+  if (S.stereo === 'parallel') { const centre = Math.min(6, Ws * 0.48); S.viewW = Math.min(centre * 0.88, Hs * 0.85); S.gap = centre - S.viewW; }
+}
+
 function build() {
   scene.remove(world); disposeAll(world);
   world = new THREE.Group();
-  W = innerWidth / S.pxPerCm; H = innerHeight / S.pxPerCm; D = Math.max(W, H) * S.depth;
+  Ws = innerWidth / S.pxPerCm; Hs = innerHeight / S.pxPerCm;
+  if (S.stereo === 'mono') { W = Ws; H = Hs; } else { W = S.viewW; H = Math.min(S.viewW * 1.1, Hs * 0.8); }
+  D = Math.max(W, H) * S.depth;
   const x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
 
-  // Wireframe box behind the screen: depth rings plus lines running back
+  // Wireframe box behind the window
   const p = [];
   const L = (a, b) => p.push(...a, ...b);
-  const rings = 10;
-  for (let i = 0; i <= rings; i++) {
-    const z = -D * i / rings;
+  for (let i = 0; i <= 10; i++) {
+    const z = -D * i / 10;
     L([x0, y0, z], [x1, y0, z]); L([x1, y0, z], [x1, y1, z]); L([x1, y1, z], [x0, y1, z]); L([x0, y1, z], [x0, y0, z]);
   }
   const nx = 8, ny = Math.max(4, Math.round(nx * H / W));
@@ -132,7 +167,7 @@ function build() {
   grid.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
   world.add(new THREE.LineSegments(grid, new THREE.LineBasicMaterial({ color: 0x3fd0ff, transparent: true, opacity: 0.5 })));
 
-  // Targets on strings from the back wall; positive z pops out in front of the screen
+  // Targets on strings; positive z pops out in front of the screen
   const tex = targetTexture();
   const r = Math.min(W, H) * 0.1;
   const spots = [[-.28, .32, -.85], [.26, .14, -.6], [-.3, -.06, -.62], [-.16, -.22, -.3], [.22, -.33, -.12], [.3, .36, -.28], [.02, .12, .35], [-.12, -.38, .2]];
@@ -143,8 +178,6 @@ function build() {
     const str = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(fx * W, fy * H, -D), new THREE.Vector3(fx * W, fy * H, z - 0.01)]);
     world.add(new THREE.Line(str, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })));
   });
-
-  // A slowly spinning solid in the middle of the box
   spinner = new THREE.Mesh(new THREE.IcosahedronGeometry(r * 1.1, 0), new THREE.MeshStandardMaterial({ color: 0xffc83d, flatShading: true, roughness: 0.45 }));
   spinner.position.set(W * 0.1, -H * 0.02, -D * 0.42); world.add(spinner);
 
@@ -152,28 +185,38 @@ function build() {
   syncPanel();
 }
 
-// Off-axis projection: the camera sits at the eye and its frustum passes exactly through the screen's edges
-const eye = new THREE.Vector3(0, 0, 35), target = eye.clone();
-function project() {
-  const e = eye; e.z = Math.max(e.z, 4);
-  const n = 0.5, f = e.z + D * 3 + 50, k = n / e.z;
-  const l = (-W / 2 - e.x) * k, r = (W / 2 - e.x) * k, b = (-H / 2 - e.y) * k, t = (H / 2 - e.y) * k;
-  cam.position.copy(e); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
-  cam.projectionMatrix.makePerspective(l, r, t, b, n, f);
+// Off-axis projection for one eye looking through a W x H window centred on the origin
+function project(e) {
+  const z = Math.max(e.z, 4);
+  const n = 0.5, f = z + D * 3 + 50, k = n / z;
+  cam.position.set(e.x, e.y, z); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
+  cam.projectionMatrix.makePerspective((-W / 2 - e.x) * k, (W / 2 - e.x) * k, (H / 2 - e.y) * k, (-H / 2 - e.y) * k, n, f);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-  scene.fog.near = e.z; scene.fog.far = e.z + D * 2.2;
+  scene.fog.near = z; scene.fog.far = z + D * 2.2;
+}
+
+// Eye positions (viewer's left and right), smoothed toward targets
+const eL = new THREE.Vector3(-IPD / 2, 0, 35), eR = new THREE.Vector3(IPD / 2, 0, 35);
+const tL = eL.clone(), tR = eR.clone();
+const setMid = (x, y, z) => { tL.set(x - IPD / 2, y, z); tR.set(x + IPD / 2, y, z); };
+
+// Where the camera sits relative to the screen centre, by screen rotation
+function camOffset() {
+  let a = screen.orientation?.angle ?? window.orientation ?? 0; a = ((a % 360) + 360) % 360;
+  if (a === 90) return { x: -(Ws / 2 + 0.6), y: 0 };
+  if (a === 270) return { x: Ws / 2 + 0.6, y: 0 };
+  if (a === 180) return { x: 0, y: -(Hs / 2 + 0.6) };
+  return { x: 0, y: Hs / 2 + 0.6 };
 }
 
 // Face tracking
 const video = $('v');
-let lm = null, mode = 'none', lastVT = -1, lastSeen = 0, auto = true;
-function status(html, state) {
-  $('status').innerHTML = `<span class="dot ${state || ''}"></span>${html}`;
-}
+let lm = null, mode = 'none', lastVT = -1, lastSeen = 0, auto = true, lastZ = 0;
+function status(html, state) { $('status').innerHTML = `<span class="dot ${state || ''}"></span>${html}`; }
 
 async function startCam() {
   $('err').textContent = '';
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera not available. Open this page over https (or localhost) in Chrome.');
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera not available. Open this page over https in Chrome.');
   $('go').disabled = true; $('go').textContent = 'Starting…';
   const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   video.srcObject = stream; await video.play();
@@ -183,67 +226,123 @@ async function startCam() {
   const opts = delegate => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO', numFaces: 1 });
   try { lm = await FaceLandmarker.createFromOptions(files, opts('GPU')); }
   catch { lm = await FaceLandmarker.createFromOptions(files, opts('CPU')); }
-  mode = 'cam'; $('start').remove();
+  mode = 'cam'; $('start').remove(); showHint();
 }
 
 function track() {
   if (mode !== 'cam' || !lm || video.readyState < 2 || video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   const face = lm.detectForVideo(video, performance.now()).faceLandmarks?.[0];
-  if (!face || face.length < 474) {
-    if (performance.now() - lastSeen > 400) { status('No face found – keep your face in view and well lit', 'off'); target.set(0, 0, 40); }
+  if (!face || face.length < 468) {
+    if (performance.now() - lastSeen > 400) { status('No face found. Keep your face in view and well lit', 'off'); setMid(0, 0, 40); }
     return;
   }
   lastSeen = performance.now();
   const vw = video.videoWidth, vh = video.videoHeight;
-  const R = face[468], Lf = face[473]; // iris centres: subject's right, subject's left
-  const dpx = Math.hypot((Lf.x - R.x) * vw, (Lf.y - R.y) * vh);
+  // Eye centres from the eye corners (not the pupils), so crossing your eyes doesn't move them
+  const avg = (a, b) => ({ x: (face[a].x + face[b].x) / 2, y: (face[a].y + face[b].y) / 2 });
+  const rc = avg(33, 133), lc = avg(263, 362); // subject's right eye, subject's left eye
+  const dpx = Math.hypot((lc.x - rc.x) * vw, (lc.y - rc.y) * vh);
   const fpx = (Math.max(vw, vh) / 2) / Math.tan(S.fov * Math.PI / 360);
   const Z = fpx * IPD / dpx;
-  const pt = S.eyeMode === 'left' ? Lf : S.eyeMode === 'right' ? R : { x: (R.x + Lf.x) / 2, y: (R.y + Lf.y) / 2 };
-  const X = -(pt.x * vw - vw / 2) / fpx * Z;        // camera image is unmirrored
-  const Y = -(pt.y * vh - vh / 2) / fpx * Z + H / 2 + 0.6; // camera sits just above the screen
-  target.set(X * S.gain, Y * S.gain, Z);
-  status(`<b>Tracking</b> · eye ${Z.toFixed(0)} cm away · x ${X.toFixed(1)} y ${Y.toFixed(1)}`, 'on');
+  const off = camOffset();
+  const toW = q => ({ x: -(q.x * vw - vw / 2) / fpx * Z + off.x, y: -(q.y * vh - vh / 2) / fpx * Z + off.y }); // image is unmirrored
+  const l = toW(lc), r = toW(rc);
+  const mx = (l.x + r.x) / 2, my = (l.y + r.y) / 2, g = S.gain;
+  tL.set(mx * g + (l.x - mx), my * g + (l.y - my), Z);
+  tR.set(mx * g + (r.x - mx), my * g + (r.y - my), Z);
+  lastZ = Z;
+  status(`<b>Tracking</b> · ${Z.toFixed(0)} cm away`, 'on');
 }
 
 // Drag fallback (no camera)
-function useDrag() {
-  mode = 'drag'; $('start').remove();
-  status('<b>Drag mode</b> · drag to move your virtual eye');
-}
+function useDrag() { mode = 'drag'; $('start').remove(); status('<b>Drag mode</b> · drag to move your virtual head'); showHint(); }
 addEventListener('pointermove', e => {
   if (mode !== 'drag' || (e.pointerType !== 'mouse' && !e.buttons)) return;
   if (e.target.closest('#panel,#hud')) return;
   auto = false;
-  target.set((e.clientX / innerWidth - 0.5) * W * 2.2, -(e.clientY / innerHeight - 0.5) * H * 1.6, 32);
+  setMid((e.clientX / innerWidth - 0.5) * Ws * 1.6, -(e.clientY / innerHeight - 0.5) * Hs * 1.2, 32);
 });
 
-// Main loop
+// Rendering
+const tmp = new THREE.Vector3(), sL = new THREE.Vector3(), sR = new THREE.Vector3();
+function render() {
+  const iw = innerWidth, ih = innerHeight;
+  if (S.stereo === 'mono') {
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, iw, ih);
+    const e = S.eyeMode === 'left' ? eL : S.eyeMode === 'right' ? eR : tmp.addVectors(eL, eR).multiplyScalar(0.5);
+    project(e); renderer.render(scene, cam);
+    $('gd0').style.display = $('gd1').style.display = 'none';
+    return;
+  }
+  // Stereo: two windows centred on screen, spaced along the line between the eyes
+  renderer.setScissorTest(true);
+  renderer.setScissor(0, 0, iw, ih); renderer.setViewport(0, 0, iw, ih); renderer.clear();
+  const mid = tmp.addVectors(eL, eR).multiplyScalar(0.5);
+  sL.copy(eL).sub(mid).multiplyScalar(S.sgain).add(mid);
+  sR.copy(eR).sub(mid).multiplyScalar(S.sgain).add(mid);
+  let ux = eR.x - eL.x, uy = eR.y - eL.y; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+  const half = (S.viewW + S.gap) / 2;
+  const sideR = S.stereo === 'parallel' ? 1 : -1; // right eye's view goes right (look-through) or left (crossed)
+  const views = [[sL, -sideR], [sR, sideR]];
+  const pw = W * S.pxPerCm, ph = H * S.pxPerCm;
+  views.forEach(([e, side], i) => {
+    const cx = iw / 2 + side * ux * half * S.pxPerCm;
+    const cy = ih / 2 - side * uy * half * S.pxPerCm; // screen y runs down
+    const x = cx - pw / 2, yTop = cy - ph / 2, y = ih - (yTop + ph);
+    renderer.setViewport(x, y, pw, ph); renderer.setScissor(x, y, pw, ph);
+    project(e); renderer.render(scene, cam);
+    const d = $('gd' + i);
+    d.style.display = S.dots ? 'block' : 'none';
+    d.style.transform = `translate(${cx}px,${Math.max(8, yTop - 18)}px)`;
+  });
+}
+
 const clock = new THREE.Clock();
 function loop() {
   const t = clock.getElapsedTime();
   track();
-  if (mode === 'drag' && auto) target.set(Math.sin(t * 0.7) * W * 0.8, Math.cos(t * 0.5) * H * 0.4, 32);
-  if (mode === 'none') target.set(Math.sin(t * 0.4) * W * 0.5, Math.cos(t * 0.3) * H * 0.2, 36);
-  eye.lerp(target, 0.35);
+  if (mode === 'drag' && auto) setMid(Math.sin(t * 0.7) * Ws * 0.5, Math.cos(t * 0.5) * Hs * 0.25, 32);
+  if (mode === 'none') setMid(Math.sin(t * 0.4) * Ws * 0.4, Math.cos(t * 0.3) * Hs * 0.15, 36);
+  eL.lerp(tL, 0.35); eR.lerp(tR, 0.35);
   if (spinner) { spinner.rotation.x = t * 0.4; spinner.rotation.y = t * 0.6; }
-  project();
-  renderer.render(scene, cam);
+  render();
   requestAnimationFrame(loop);
 }
 
+// Mode switching and hints
+let hintTimer = 0;
+function showHint() {
+  const h = $('hint'); h.textContent = HINT[S.stereo]; h.classList.remove('hide');
+  clearTimeout(hintTimer); hintTimer = setTimeout(() => h.classList.add('hide'), 7000);
+}
+$('modeBtn').onclick = () => {
+  S.stereo = MODES[(MODES.indexOf(S.stereo) + 1) % MODES.length];
+  $('modeBtn').textContent = LABEL[S.stereo];
+  stereoDefaults(); build(); showHint();
+};
+
 // Settings panel
 function syncPanel() {
-  $('w').value = W.toFixed(1); $('wv').textContent = W.toFixed(1) + ' cm';
+  $('w').value = Ws.toFixed(1); $('wv').textContent = Ws.toFixed(1) + ' cm';
   $('f').value = S.fov; $('fv').textContent = S.fov + '°';
   $('d').value = S.depth; $('dv').textContent = S.depth.toFixed(1) + '×';
   $('g').value = S.gain; $('gv').textContent = S.gain.toFixed(1) + '×';
+  $('vs').max = (Ws * 0.5).toFixed(1); $('vs').value = S.viewW; $('vsv').textContent = S.viewW.toFixed(1) + ' cm';
+  $('sp').max = Math.max(1, Ws - 2 * S.viewW).toFixed(1); $('sp').value = S.gap;
+  $('spv').textContent = `${S.gap.toFixed(1)} cm (centres ${(S.viewW + S.gap).toFixed(1)} cm apart)`;
+  $('sg').value = S.sgain; $('sgv').textContent = S.sgain.toFixed(2) + '×';
+  $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = S.stereo === 'mono';
 }
 $('w').oninput = e => { S.pxPerCm = innerWidth / +e.target.value; build(); };
 $('f').oninput = e => { S.fov = +e.target.value; syncPanel(); };
 $('d').oninput = e => { S.depth = +e.target.value; build(); };
 $('g').oninput = e => { S.gain = +e.target.value; syncPanel(); };
+$('vs').oninput = e => { S.viewW = +e.target.value; build(); };
+$('sp').oninput = e => { S.gap = +e.target.value; syncPanel(); };
+$('sg').oninput = e => { S.sgain = +e.target.value; syncPanel(); };
+$('dots').onchange = e => { S.dots = e.target.checked; };
 $('eyeSel').onchange = e => { S.eyeMode = e.target.value; };
 $('prev').onchange = e => video.classList.toggle('show', e.target.checked);
 $('panelBtn').onclick = () => { $('panel').hidden = !$('panel').hidden; };
@@ -259,7 +358,11 @@ $('go').onclick = () => startCam().catch(err => {
 });
 $('nocam').onclick = useDrag;
 
-function resize() { renderer.setSize(innerWidth, innerHeight, false); build(); }
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  Ws = innerWidth / S.pxPerCm; Hs = innerHeight / S.pxPerCm;
+  stereoDefaults(); build();
+}
 addEventListener('resize', resize);
 resize();
 loop();
