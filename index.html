@@ -89,7 +89,7 @@
   <div class="top"><b>Settings</b><button id="closePanel">Close</button></div>
   <label>Scene<select id="sceneSel">
     <option value="room">Room with targets</option>
-    <option value="cube">Rotating cube</option>
+    <option value="cube">Rotating shapes</option>
     <option value="halls">Winding halls (curves and slopes)</option>
     <option value="tube">Tube ride (curves every way)</option>
     <option value="explore">Explore: steer with arrows</option>
@@ -120,15 +120,9 @@
   <div id="meCtl" hidden>
     <h3 style="margin-top:14px">Magic Eye</h3>
     <label>Pattern<select id="patSel">
-      <option value="scene">Scene colours (stick to surfaces)</option>
-      <option value="stuck">Dots that stick to surfaces</option>
-      <option value="texture">Texture</option>
-      <option value="dots">Classic dots</option>
+      <option value="dots">Dots</option>
+      <option value="scene">Scene colours</option>
     </select></label>
-    <label id="texRow">Texture<select id="texSel">
-      <option>Stone</option><option>Leaves</option><option>Water</option><option>Marble</option><option>Galaxy</option><option value="Photo">Your photo</option>
-    </select></label>
-    <label id="photoRow">Choose a photo <input type="file" accept="image/*" id="photoIn" style="width:100%;margin-top:4px"></label>
     <label id="themeRow">Dot colours (walls and objects)<select id="themeSel"></select></label>
     <label id="floorRow">Floor dots<select id="floorSel"></select></label>
     <label id="ceilRow">Ceiling dots<select id="ceilSel"></select></label>
@@ -156,7 +150,7 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, floorTheme: 'Ember', ceilTheme: 'Ink', blend: 0.8, pattern: 'scene', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic', speed: 0.6, zoom: 1, lock: false, floorTheme: 'Ember', ceilTheme: 'Ink', blend: 0.8, pattern: 'dots', tex: 'Stone', grain: 0.3, hsr: true, photo: null };
 const THEMES = {
   Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
   Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
@@ -654,6 +648,70 @@ function updateExplore(dt) {
   });
 }
 
+// ---------- Rotating shapes: polygons (as thick tiles) and polyhedra, cycled every few seconds ----------
+const regularShape = (n, r, star = false) => {
+  const sh = new THREE.Shape(), k = star ? n * 2 : n;
+  for (let i = 0; i < k; i++) {
+    const a = Math.PI / 2 + i * Math.PI * 2 / k, rr = star && i % 2 ? r * 0.45 : r;
+    i ? sh.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : sh.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  sh.closePath(); return sh;
+};
+const polyTile = (n, star) => { const g = new THREE.ExtrudeGeometry(regularShape(n, 1, star), { depth: 0.45, bevelEnabled: false }); g.translate(0, 0, -0.225); return g; };
+const starTetra = () => {
+  const a = new THREE.TetrahedronGeometry(1).toNonIndexed(), b = a.clone(); b.rotateY(Math.PI / 2);
+  const pos = new Float32Array([...a.attributes.position.array, ...b.attributes.position.array]);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); return g;
+};
+const SHAPES = [
+  ['Triangle', () => polyTile(3)], ['Tetrahedron', () => new THREE.TetrahedronGeometry(1)],
+  ['Square pyramid', () => new THREE.ConeGeometry(1, 1.3, 4, 1)], ['Cube', () => new THREE.BoxGeometry(1, 1, 1)],
+  ['Pentagon', () => polyTile(5)], ['Octahedron', () => new THREE.OctahedronGeometry(1)],
+  ['Hexagon', () => polyTile(6)], ['Dodecahedron', () => new THREE.DodecahedronGeometry(1)],
+  ['Star', () => polyTile(5, true)], ['Icosahedron', () => new THREE.IcosahedronGeometry(1)],
+  ['Hexagonal prism', () => new THREE.CylinderGeometry(1, 1, 1.2, 6, 1)], ['Star tetrahedron', starTetra]
+];
+const FACE_COLS = [0xff5e3d, 0x3dc8ff, 0xffd03f, 0x3d7aff, 0x2ecc71, 0xff3dc8, 0xff9f3d, 0x9b6bff].map(c => new THREE.Color(c));
+// flat-shaded, one colour per flat face, scaled to a fixed size
+function shapeGeometry(k, R) {
+  let g = SHAPES[k][1]();
+  g = g.index ? g.toNonIndexed() : g;
+  g.computeVertexNormals(); g.computeBoundingSphere();
+  const sc = R / g.boundingSphere.radius; g.scale(sc, sc, sc); g.translate(...g.boundingSphere.center.clone().multiplyScalar(-sc).toArray());
+  const p = g.attributes.position, cols = new Float32Array(p.count * 3), keys = new Map(), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  for (let t = 0; t < p.count; t += 3) {
+    A.fromBufferAttribute(p, t); B.fromBufferAttribute(p, t + 1); C.fromBufferAttribute(p, t + 2);
+    const n = B.sub(A).cross(C.sub(A)).normalize(), key = [n.x, n.y, n.z].map(v => Math.round(v * 20)).join();
+    if (!keys.has(key)) keys.set(key, keys.size);
+    const col = FACE_COLS[keys.get(key) % FACE_COLS.length];
+    for (let v = 0; v < 3; v++) col.toArray(cols, (t + v) * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return g;
+}
+const shp = { k: 3, t: 0, R: 1, swapped: false };
+function setShape(k) {
+  if (!spinner) return;
+  shp.k = k;
+  spinner.geometry.dispose(); spinner.geometry = shapeGeometry(k, shp.R);
+  const e = spinner.children[0]; e.geometry.dispose(); e.geometry = new THREE.EdgesGeometry(spinner.geometry, 15);
+  if (!isME()) { const h = $('hint'); h.textContent = SHAPES[k][0]; h.classList.remove('hide'); clearTimeout(hintTimer); hintTimer = setTimeout(() => h.classList.add('hide'), 1500); }
+}
+function updateShapes(dt) {
+  if (S.scene !== 'cube' || !spinner) return;
+  const HOLD = 6, OUT = 0.35;
+  shp.t += dt;
+  let s = 1;
+  if (shp.t > HOLD) { // shrink, swap, grow
+    const u = (shp.t - HOLD) / OUT;
+    if (u < 1) s = 1 - u * u;
+    else if (!shp.swapped) { setShape((shp.k + 1) % SHAPES.length); shp.swapped = true; s = 0; }
+    else if (u < 2) s = 1 - (2 - u) * (2 - u);
+    else { shp.t = 0; shp.swapped = false; }
+  }
+  spinner.scale.setScalar(Math.max(0.001, s));
+}
+
 function build() {
   scene.remove(world); disposeAll(world);
   world = new THREE.Group();
@@ -693,9 +751,9 @@ function build() {
   if (S.scene === 'cube') {
     // A large cube turning in the middle of the box; its front corners swing out past the screen
     const size = Math.min(W, H) * 0.5;
-    const cols = [0xff5e3d, 0x3dc8ff, 0xffd03f, 0x3d7aff, 0x2ecc71, 0xff3dc8];
-    spinner = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), cols.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 })));
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(spinner.geometry), new THREE.LineBasicMaterial({ color: 0xffffff }));
+    shp.R = Math.min(W, H) * 0.36;
+    spinner = new THREE.Mesh(shapeGeometry(shp.k, shp.R), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.5, side: THREE.DoubleSide }));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(spinner.geometry, 15), new THREE.LineBasicMaterial({ color: 0xffffff }));
     edges.visible = !me; spinner.add(edges);
     const cz = -D * 0.25;
     spinner.position.set(0, 0, cz);
@@ -1195,7 +1253,7 @@ const clock = new THREE.Clock();
 let lastT = 0;
 function loop() {
   const t = clock.getElapsedTime(), dt = Math.min(0.1, t - lastT); lastT = t;
-  updateMaze(dt); updateHalls(dt); updateExplore(dt);
+  updateMaze(dt); updateHalls(dt); updateExplore(dt); updateShapes(dt);
   track();
   if (mode === 'drag' && auto && S.scene !== 'maze') setMid(Math.sin(t * 0.7) * Ws * 0.5, Math.cos(t * 0.5) * Hs * 0.25, 32);
   if (mode === 'none') setMid(Math.sin(t * 0.4) * Ws * 0.4, Math.cos(t * 0.3) * Hs * 0.15, 36);
@@ -1228,10 +1286,9 @@ function syncPanel() {
   $('sp').max = Math.max(1, Ws - 2 * S.viewW).toFixed(1); $('sp').value = S.gap;
   $('spv').textContent = `${S.gap.toFixed(1)} cm (centres ${(S.viewW + S.gap).toFixed(1)} cm apart)`;
   $('sg').value = S.sgain; $('sgv').textContent = S.sgain.toFixed(2) + '×';
-  $('patSel').value = S.pattern; $('texSel').value = S.tex; $('gr').value = S.grain; $('grv').textContent = S.grain.toFixed(2) + ' cm';
-  $('texRow').hidden = S.pattern !== 'texture'; $('photoRow').hidden = S.pattern !== 'texture' || S.tex !== 'Photo';
+  $('patSel').value = S.pattern; $('gr').value = S.grain; $('grv').textContent = S.grain.toFixed(2) + ' cm';
   $('bl').value = S.blend; $('blv').textContent = S.blend === 0 ? 'off' : S.blend.toFixed(1) + ' cm';
-  $('themeRow').hidden = $('floorRow').hidden = $('ceilRow').hidden = $('blendRow').hidden = S.pattern !== 'dots' && S.pattern !== 'stuck'; $('grainRow').hidden = S.pattern !== 'scene' && S.pattern !== 'stuck';
+  $('themeRow').hidden = $('floorRow').hidden = $('ceilRow').hidden = $('blendRow').hidden = S.pattern !== 'dots'; $('grainRow').hidden = S.pattern !== 'scene';
   $('pw').value = S.rep; $('pwv').textContent = S.rep.toFixed(1) + ' cm';
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
@@ -1251,13 +1308,8 @@ $('bl').oninput = e => { S.blend = +e.target.value; syncPanel(); };
 $('ceilSel').onchange = e => { S.ceilTheme = e.target.value; };
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
 $('patSel').onchange = e => { S.pattern = e.target.value; setupME(); syncPanel(); };
-$('texSel').onchange = e => { S.tex = e.target.value; ttKey = ''; syncPanel(); };
 $('gr').oninput = e => { S.grain = +e.target.value; syncPanel(); };
 $('hsr').onchange = e => { S.hsr = e.target.checked; };
-$('photoIn').onchange = e => {
-  const f = e.target.files?.[0]; if (!f) return;
-  const im = new Image(); im.onload = () => { S.photo = im; ttKey = ''; }; im.src = URL.createObjectURL(f);
-};
 $('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = ['maze', 'halls', 'tube', 'explore'].includes(S.scene) ? (innerHeight > innerWidth ? 4.5 : 3.5) : 1; $('nav').hidden = S.scene !== 'explore'; build(); };
 $('zm').oninput = e => { S.zoom = +e.target.value; syncPanel(); };
 $('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
