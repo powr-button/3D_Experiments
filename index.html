@@ -26,6 +26,9 @@
   .dot.on{background:#3ddc84}.dot.off{background:var(--hot)}
   #panel{position:fixed;right:10px;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(330px,calc(100% - 20px));max-height:calc(100% - 80px);overflow:auto;background:rgba(20,25,36,.95);border:1px solid #2c3548;border-radius:14px;padding:14px;z-index:4}
   [hidden]{display:none!important}
+  #nav{position:fixed;left:0;right:0;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);height:42vh;display:flex;z-index:2}
+  #nav .navz{flex:1;background:transparent;border:0;border-radius:0;min-height:0;-webkit-tap-highlight-color:transparent}
+  #nav .navz:active{background:rgba(255,200,61,.08)}
   canvas#me{position:fixed;inset:0;width:100%;height:100%;display:none;image-rendering:auto;z-index:1}
   #panel .top{display:flex;justify-content:space-between;align-items:center;position:sticky;top:-14px;margin:-14px -14px 0;padding:8px 8px 8px 14px;background:rgba(20,25,36,.98);border-radius:14px 14px 0 0}
   #panel .top b{font-size:15px}
@@ -63,6 +66,9 @@
   </div>
 </div>
 
+<div id="nav" hidden>
+  <button class="navz" data-a="left" aria-label="Turn left"></button><button class="navz" data-a="fwd" aria-label="Go forward"></button><button class="navz" data-a="right" aria-label="Turn right"></button>
+</div>
 <div id="hud">
   <div id="status"><span class="dot"></span>Idle</div>
   <button id="lockBtn">Lock view</button>
@@ -76,6 +82,8 @@
     <option value="room">Room with targets</option>
     <option value="cube">Rotating cube</option>
     <option value="halls">Winding halls (curves and slopes)</option>
+    <option value="tube">Tube ride (curves every way)</option>
+    <option value="explore">Explore: steer with arrows</option>
     <option value="maze">Grid maze</option>
   </select></label>
   <label id="speedRow" hidden>Walking speed <span id="spdv"></span><input id="spd" type="range" min="0" max="2" step="0.05"></label>
@@ -325,7 +333,57 @@ function pushSample(yaw, pitch) {
   const cp = Math.cos(pitch);
   hl.samples.push({ x: S0.x + Math.sin(yaw) * cp * ds, y: S0.y + Math.sin(pitch) * ds, z: S0.z - Math.cos(yaw) * cp * ds, yaw, pitch, d: S0.d + ds });
 }
+function tubeSegment() {
+  // Smoothly vary the turn rate and the climb angle toward new random targets each segment
+  const c = hl.cell, start = hl.samples.length - 1, last = hl.samples[start];
+  const len = c * (2.5 + Math.random() * 3), n = Math.max(2, Math.round(len / hl.ds));
+  const yr0 = hl.yr || 0, yr1 = (Math.random() * 2 - 1) / (c * 1.6);
+  const p0 = last.pitch, p1 = Math.max(-0.75, Math.min(0.75, (Math.random() * 2 - 1) * 0.7 - p0 * 0.3));
+  let yaw = last.yaw;
+  for (let k = 1; k <= n; k++) {
+    const t = k / n, e = t * t * (3 - 2 * t);
+    yaw += (yr0 + (yr1 - yr0) * e) * hl.ds;
+    pushSample(yaw, p0 + (p1 - p0) * e);
+  }
+  hl.yr = yr1;
+  tubeChunk(start, hl.samples.length - 1);
+}
+function tubeChunk(i0, i1) {
+  const R = hl.R, M = 24, pos = [], uv = [], idx = [];
+  const fwd = new THREE.Vector3(), rt = new THREE.Vector3(), up = new THREE.Vector3();
+  for (let i = i0; i <= i1; i++) {
+    const q = hl.samples[i], cp = Math.cos(q.pitch);
+    fwd.set(Math.sin(q.yaw) * cp, Math.sin(q.pitch), -Math.cos(q.yaw) * cp);
+    rt.set(Math.cos(q.yaw), 0, Math.sin(q.yaw)); up.crossVectors(rt, fwd);
+    for (let m = 0; m <= M; m++) {
+      const a = m / M * Math.PI * 2, ca = Math.cos(a) * R, sa = Math.sin(a) * R;
+      pos.push(q.x + rt.x * ca + up.x * sa, q.y + rt.y * ca + up.y * sa, q.z + rt.z * ca + up.z * sa);
+      uv.push(m / M * 6, q.d / hl.cell);
+    }
+  }
+  for (let i = 0; i < i1 - i0; i++) for (let m = 0; m < M; m++) {
+    const a = i * (M + 1) + m, b = a + M + 1;
+    idx.push(a, b, a + 1, a + 1, b, b + 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, hl.mats.tube); hl.root.add(mesh);
+  hl.chunks.push({ end: hl.samples[i1].d, meshes: [mesh] });
+}
+function tubeTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d');
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+    x.fillStyle = (i + j) % 2 ? '#123a6b' : '#1f6f8b'; x.fillRect(i * 32, j * 32, 32, 32);
+  }
+  x.strokeStyle = '#9ef0ff'; x.lineWidth = 3; x.beginPath(); x.moveTo(0, 1.5); x.lineTo(128, 1.5); x.moveTo(1.5, 0); x.lineTo(1.5, 128); x.stroke();
+  x.fillStyle = '#ffd03f'; x.fillRect(60, 60, 8, 8);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
 function genSegment() {
+  if (hl.kind === 'tube') return tubeSegment();
   const c = hl.cell, last = hl.samples[hl.samples.length - 1], start = hl.samples.length - 1;
   let yaw = last.yaw;
   const r = Math.random();
@@ -397,7 +455,7 @@ function updateHalls(dt) {
   const base = hl.samples[0].d, j = (hl.s - base) / hl.ds, i = Math.max(0, Math.floor(j)), t = j - i;
   const a = hl.samples[i], b = hl.samples[i + 1] || a;
   const L = (p, q) => p + (q - p) * t;
-  const yaw = L(a.yaw, b.yaw), pitch = 0.5 * L(a.pitch, b.pitch); // view tilts half as much as the floor
+  const yaw = L(a.yaw, b.yaw), pitch = (hl.kind === 'tube' ? 1 : 0.5) * L(a.pitch, b.pitch); // halls: view tilts half as much as the floor; tube: follows it fully
   const cp = Math.cos(pitch);
   const f = new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
   const r = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
@@ -409,15 +467,166 @@ function buildHalls() {
   hl.cell = W * 1.25; hl.ds = hl.cell * 0.2;
   D = hl.cell * 5;
   depthRange = { back: -D, range: D };
+  hl.kind = S.scene === 'tube' ? 'tube' : 'halls'; hl.yr = 0;
+  hl.R = 0.62 * Math.hypot(W, H) * 1.1; // tube radius: wider than the screen's half-diagonal
   hl.mats = hallMats(); // the previous set was disposed with the old world
+  hl.mats.tube = new THREE.MeshStandardMaterial({ map: tubeTexture(), roughness: 0.6, side: THREE.DoubleSide });
   hl.root = new THREE.Group(); hl.root.matrixAutoUpdate = false; world.add(hl.root);
   hl.light = new THREE.PointLight(0xfff0d8, 1.6, D * 1.6, 0); hl.light.position.set(0, 0, 2); world.add(hl.light);
   hl.samples = [{ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, d: 0 }]; hl.chunks = []; hl.s = hl.cell * 0.5;
   // start with a straight run
   for (let k = 0; k < 20; k++) pushSample(0, 0);
-  buildChunk(0, hl.samples.length - 1);
+  if (hl.kind === 'tube') tubeChunk(0, hl.samples.length - 1); else buildChunk(0, hl.samples.length - 1);
   spinner = null;
   updateHalls(0);
+}
+
+// ---------- Explore: a maze with hills and ramps, steered with three pop-out arrows ----------
+// Floor height lives on the cell corners, so floors, ramps and ceilings join up without gaps.
+const ex = { N: 14, open: null, hc: null, cell: 10, i: 0, j: 0, d: 3, yaw: 0, yawT: 0, x: 0, z: 0,
+             mv: null, root: null, arrows: null, eyeY: 5, rampH: 3, floorY0: 0 };
+function mazeGrid(N) {
+  const open = Array.from({ length: N * N }, () => [false, false, false, false]); // E,S,W,N
+  const seen = new Uint8Array(N * N), stack = [0]; seen[0] = 1;
+  const DIRS = [[1, 0, 0, 2], [0, 1, 1, 3], [-1, 0, 2, 0], [0, -1, 3, 1]];
+  while (stack.length) {
+    const c = stack[stack.length - 1], ci = c % N, cj = (c / N) | 0;
+    const opts = DIRS.filter(([dx, dy]) => { const i = ci + dx, j = cj + dy; return i >= 0 && j >= 0 && i < N && j < N && !seen[j * N + i]; });
+    if (!opts.length) { stack.pop(); continue; }
+    const [dx, dy, d, back] = opts[(Math.random() * opts.length) | 0];
+    const n = (cj + dy) * N + ci + dx;
+    open[c][d] = true; open[n][back] = true; seen[n] = 1; stack.push(n);
+  }
+  // knock out a few extra walls so there are loops and real choices
+  for (let k = 0; k < N * N * 0.12; k++) {
+    const i = (Math.random() * (N - 1)) | 0, j = (Math.random() * N) | 0, c = j * N + i;
+    open[c][0] = true; open[c + 1][2] = true;
+  }
+  return open;
+}
+const DX = [1, 0, -1, 0], DZ = [0, 1, 0, -1];
+function genExplore() {
+  const N = ex.N; ex.open = mazeGrid(N);
+  // corner heights: a coarse random field, quantised into levels, so some halls are flat and others ramp
+  const C = N + 1, coarse = 4, cw = Math.ceil(C / coarse) + 2, g = new Float32Array(cw * cw).map(() => Math.random());
+  ex.hc = new Float32Array(C * C);
+  for (let j = 0; j < C; j++) for (let i = 0; i < C; i++) {
+    const fx = i / coarse, fy = j / coarse, ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+    const v = g[iy * cw + ix] * (1 - tx) * (1 - ty) + g[iy * cw + ix + 1] * tx * (1 - ty) + g[(iy + 1) * cw + ix] * (1 - tx) * ty + g[(iy + 1) * cw + ix + 1] * tx * ty;
+    ex.hc[j * C + i] = Math.round(v * 4);
+  }
+  ex.i = 0; ex.j = 0; ex.d = ex.open[0][0] ? 0 : 1; ex.yaw = ex.yawT = [Math.PI / 2, Math.PI, -Math.PI / 2, 0][ex.d];
+  ex.mv = null;
+}
+// floor height (world units) at maze position x,z, bilinear over the cell's corners
+function exFloor(x, z) {
+  const C = ex.N + 1, c = ex.cell, fx = x / c + 0.5, fz = z / c + 0.5;
+  const i = Math.max(0, Math.min(ex.N - 1, Math.floor(fx))), j = Math.max(0, Math.min(ex.N - 1, Math.floor(fz)));
+  const tx = Math.max(0, Math.min(1, fx - i)), tz = Math.max(0, Math.min(1, fz - j)), h = ex.hc;
+  const v = h[j * C + i] * (1 - tx) * (1 - tz) + h[j * C + i + 1] * tx * (1 - tz) + h[(j + 1) * C + i] * (1 - tx) * tz + h[(j + 1) * C + i + 1] * tx * tz;
+  return v * ex.rampH;
+}
+function arrowShape(s) {
+  const sh = new THREE.Shape();
+  sh.moveTo(0, s); sh.lineTo(s * 0.75, s * 0.1); sh.lineTo(s * 0.3, s * 0.1); sh.lineTo(s * 0.3, -s * 0.8);
+  sh.lineTo(-s * 0.3, -s * 0.8); sh.lineTo(-s * 0.3, s * 0.1); sh.lineTo(-s * 0.75, s * 0.1); sh.closePath();
+  return sh;
+}
+function buildExplore() {
+  if (!ex.open) genExplore();
+  const N = ex.N, C = N + 1, cell = ex.cell = W * 1.25, wallH = H * 1.8, th = cell * 0.08;
+  ex.rampH = H * 0.45; ex.eyeY = H * 0.62;
+  D = cell * 4.5;
+  const pop = Math.min(W, H) * 0.35;
+  depthRange = { back: -D, range: D + pop };
+  ex.root = new THREE.Group(); ex.root.matrixAutoUpdate = false; world.add(ex.root);
+  const lamp = new THREE.PointLight(0xfff0d8, 1.4, D * 1.6, 0); lamp.position.set(0, 0, 2); world.add(lamp);
+
+  // floor and ceiling: one continuous height-field each
+  const surf = (lift, kind) => {
+    const pos = [], uv = [], idx = [];
+    for (let j = 0; j < C; j++) for (let i = 0; i < C; i++) {
+      pos.push((i - 0.5) * cell, ex.hc[j * C + i] * ex.rampH + lift, (j - 0.5) * cell); uv.push(i, j);
+    }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * C + i; idx.push(a, a + C, a + 1, a + 1, a + C, a + C + 1); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals();
+    const t = checkerTexture(); t.repeat.set(1, 1);
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: t, color: kind === 2 ? 0x8899aa : 0xffffff, roughness: 0.9, side: THREE.DoubleSide }));
+    m.userData.surf = kind; ex.root.add(m);
+  };
+  surf(-ex.eyeY, 1); surf(-ex.eyeY + wallH, 2);
+
+  // walls on closed edges, tall enough to cover the ramps on either side
+  const segs = [];
+  const H0 = (i, j) => ex.hc[j * C + i] * ex.rampH;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const o = ex.open[j * N + i];
+    if (!o[0]) segs.push([(i + 0.5) * cell, j * cell, true, Math.min(H0(i + 1, j), H0(i + 1, j + 1)), Math.max(H0(i + 1, j), H0(i + 1, j + 1))]);
+    if (!o[1]) segs.push([i * cell, (j + 0.5) * cell, false, Math.min(H0(i, j + 1), H0(i + 1, j + 1)), Math.max(H0(i, j + 1), H0(i + 1, j + 1))]);
+    if (i === 0) segs.push([-0.5 * cell, j * cell, true, Math.min(H0(0, j), H0(0, j + 1)), Math.max(H0(0, j), H0(0, j + 1))]);
+    if (j === 0) segs.push([i * cell, -0.5 * cell, false, Math.min(H0(i, 0), H0(i + 1, 0)), Math.max(H0(i, 0), H0(i + 1, 0))]);
+  }
+  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ map: stoneTexture(), color: 0xbfe6e6, roughness: 0.8 }), segs.length);
+  const m4 = new THREE.Matrix4();
+  segs.forEach(([x, z, alongZ, lo, hi], k) => {
+    const bot = lo - ex.eyeY - ex.rampH, top = hi - ex.eyeY + wallH + ex.rampH;
+    m4.makeScale(alongZ ? th : cell + th, top - bot, alongZ ? cell + th : th).setPosition(x, (bot + top) / 2, z);
+    walls.setMatrixAt(k, m4);
+  });
+  ex.root.add(walls);
+
+  // three arrows floating in front of the screen
+  const s = Math.min(W, H) * 0.11, geo = new THREE.ExtrudeGeometry(arrowShape(s), { depth: s * 0.25, bevelEnabled: true, bevelSize: s * 0.06, bevelThickness: s * 0.06, bevelSegments: 2 });
+  geo.translate(0, 0, -s * 0.12);
+  const mk = (rotZ, x) => {
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffc83d, emissive: 0x6a4a00, roughness: 0.35, transparent: true }));
+    m.rotation.z = rotZ; m.position.set(x, -H * 0.17, pop * 0.8); world.add(m); return m;
+  };
+  ex.arrows = { left: mk(Math.PI / 2, -W * 0.22), fwd: mk(0, 0), right: mk(-Math.PI / 2, W * 0.22) };
+  spinner = null;
+  if (!ex.mv) { ex.x = ex.i * cell; ex.z = ex.j * cell; }
+  updateExplore(0);
+}
+function exAct(a) {
+  if (S.scene !== 'explore' || ex.mv) return;
+  if (a === 'fwd') {
+    if (!ex.open[ex.j * ex.N + ex.i][ex.d]) { ex.bump = 0.35; return; } // wall ahead: little bump
+    ex.mv = { kind: 'move', t: 0, dur: 0.6, fi: ex.i, fj: ex.j };
+    ex.i += DX[ex.d]; ex.j += DZ[ex.d];
+  } else {
+    const dl = a === 'left' ? -1 : 1;
+    ex.d = (ex.d + dl + 4) % 4;
+    ex.mv = { kind: 'turn', t: 0, dur: 0.4, from: ex.yawT };
+    ex.yawT += dl * Math.PI / 2;
+  }
+}
+function updateExplore(dt) {
+  if (!ex.root) return;
+  const c = ex.cell, ease = t => t * t * (3 - 2 * t);
+  if (ex.mv) {
+    ex.mv.t = Math.min(1, ex.mv.t + dt / ex.mv.dur);
+    const e = ease(ex.mv.t);
+    if (ex.mv.kind === 'move') { ex.x = (ex.mv.fi + (ex.i - ex.mv.fi) * e) * c; ex.z = (ex.mv.fj + (ex.j - ex.mv.fj) * e) * c; }
+    else ex.yaw = ex.mv.from + (ex.yawT - ex.mv.from) * e;
+    if (ex.mv.t >= 1) { ex.yaw = ex.yawT; ex.mv = null; }
+  } else { ex.x = ex.i * c; ex.z = ex.j * c; }
+  ex.bump = Math.max(0, (ex.bump || 0) - dt);
+  const yaw = ex.yaw, fx = Math.sin(yaw), fz = -Math.cos(yaw), del = c * 0.3;
+  const slope = (exFloor(ex.x + fx * del, ex.z + fz * del) - exFloor(ex.x - fx * del, ex.z - fz * del)) / (2 * del);
+  const pitch = 0.6 * Math.atan(slope), cp = Math.cos(pitch);
+  const bump = Math.sin(ex.bump * 18) * ex.bump * c * 0.04;
+  const f = new THREE.Vector3(fx * cp, Math.sin(pitch), fz * cp), r = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
+  const u = new THREE.Vector3().crossVectors(r, f);
+  const M = new THREE.Matrix4().makeBasis(r, u, f.clone().negate()).setPosition(ex.x + fx * bump, exFloor(ex.x, ex.z), ex.z + fz * bump);
+  ex.root.matrix.copy(M.invert()); ex.root.matrixWorldNeedsUpdate = true;
+  // dim the forward arrow when a wall blocks the way; pulse arrows gently
+  const can = ex.open[ex.j * ex.N + ex.i][ex.d], t = performance.now() / 1000;
+  Object.entries(ex.arrows).forEach(([k, m], n) => {
+    m.material.opacity = k === 'fwd' && !can ? 0.25 : 1;
+    m.position.z = Math.min(W, H) * 0.35 * (0.8 + 0.08 * Math.sin(t * 2 + n));
+  });
 }
 
 function build() {
@@ -428,9 +637,10 @@ function build() {
   const me = isME();
   D = Math.max(W, H) * S.depth;
   const x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
-  mz.root = null; hl.root = null;
+  mz.root = null; hl.root = null; ex.root = null;
+  if (S.scene === 'explore') { buildExplore(); scene.add(world); syncPanel(); return; }
   if (S.scene === 'maze') { buildMaze(); scene.add(world); syncPanel(); return; }
-  if (S.scene === 'halls') { buildHalls(); scene.add(world); syncPanel(); return; }
+  if (S.scene === 'halls' || S.scene === 'tube') { buildHalls(); scene.add(world); syncPanel(); return; }
 
   // Wireframe box behind the window
   const p = [];
@@ -507,7 +717,7 @@ function project(e) {
   cam.position.set(ex, ey, z); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
   cam.projectionMatrix.makePerspective((-W / 2 - ex) * k, (W / 2 - ex) * k, (H / 2 - ey) * k, (-H / 2 - ey) * k, n, f);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-  scene.fog.near = z; scene.fog.far = z + D * (S.scene === 'maze' || S.scene === 'halls' ? 1.3 : 2.2);
+  scene.fog.near = z; scene.fog.far = z + D * (['maze', 'halls', 'tube', 'explore'].includes(S.scene) ? 1.3 : 2.2);
 }
 
 // Eye positions (viewer's left and right), smoothed toward targets
@@ -574,7 +784,7 @@ function track() {
 function useDrag() { mode = 'drag'; $('start').remove(); status('<b>Drag mode</b> · drag to move your virtual head'); showHint(); }
 addEventListener('pointermove', e => {
   if (mode !== 'drag' || S.lock || (e.pointerType !== 'mouse' && !e.buttons)) return;
-  if (e.target.closest('#panel,#hud')) return;
+  if (e.target.closest('#panel,#hud,#nav')) return;
   auto = false;
   setMid((e.clientX / innerWidth - 0.5) * Ws * 1.6, -(e.clientY / innerHeight - 0.5) * Hs * 1.2, 32);
 });
@@ -960,7 +1170,7 @@ const clock = new THREE.Clock();
 let lastT = 0;
 function loop() {
   const t = clock.getElapsedTime(), dt = Math.min(0.1, t - lastT); lastT = t;
-  updateMaze(dt); updateHalls(dt);
+  updateMaze(dt); updateHalls(dt); updateExplore(dt);
   track();
   if (mode === 'drag' && auto && S.scene !== 'maze') setMid(Math.sin(t * 0.7) * Ws * 0.5, Math.cos(t * 0.5) * Hs * 0.25, 32);
   if (mode === 'none') setMid(Math.sin(t * 0.4) * Ws * 0.4, Math.cos(t * 0.3) * Hs * 0.15, 36);
@@ -1001,7 +1211,7 @@ function syncPanel() {
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
   $('zm').value = S.zoom; $('zmv').textContent = S.zoom.toFixed(1) + '×';
-  $('speedRow').hidden = S.scene !== 'maze' && S.scene !== 'halls'; $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
+  $('speedRow').hidden = !['maze', 'halls', 'tube'].includes(S.scene); $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
   $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = !isPair(); $('meCtl').hidden = !isME();
 }
 $('pw').oninput = e => { S.rep = +e.target.value; syncPanel(); };
@@ -1023,11 +1233,13 @@ $('photoIn').onchange = e => {
   const f = e.target.files?.[0]; if (!f) return;
   const im = new Image(); im.onload = () => { S.photo = im; ttKey = ''; }; im.src = URL.createObjectURL(f);
 };
-$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = S.scene === 'maze' || S.scene === 'halls' ? 3.5 : 1; build(); };
+$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = ['maze', 'halls', 'tube', 'explore'].includes(S.scene) ? 3.5 : 1; $('nav').hidden = S.scene !== 'explore'; build(); };
 $('zm').oninput = e => { S.zoom = +e.target.value; syncPanel(); };
 $('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
 const closePanel = () => { $('panel').hidden = true; };
 $('closePanel').onclick = closePanel;
+document.querySelectorAll('.navz').forEach(b => b.addEventListener('pointerdown', e => { e.preventDefault(); exAct(b.dataset.a); }));
+addEventListener('keydown', e => { const a = { ArrowUp: 'fwd', ArrowLeft: 'left', ArrowRight: 'right', w: 'fwd', a: 'left', d: 'right' }[e.key]; if (a) { exAct(a); e.preventDefault(); } });
 $('lockBtn').onclick = () => { S.lock = !S.lock; $('lockBtn').textContent = S.lock ? 'Unlock view' : 'Lock view'; $('lockBtn').style.background = S.lock ? '#3fd0ff' : ''; $('lockBtn').style.color = S.lock ? '#04131a' : ''; };
 // Tap anywhere outside the panel (and not on the Settings button) to close it
 addEventListener('pointerdown', e => { if (!$('panel').hidden && !e.target.closest('#panel,#panelBtn')) closePanel(); });
