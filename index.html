@@ -235,6 +235,8 @@ function extendPath() {
   P.push(nb.length ? nb[(Math.random() * nb.length) | 0] : prev); // dead end: turn round
 }
 const angOf = (a, b) => Math.atan2(b.i - a.i, -(b.j - a.j));
+// how far the virtual eye sits behind the screen; the walking scenes put the eye (not the screen) on the path
+const eyeOff = () => Math.max(1, ((eL.z + eR.z) / 2) / S.zoom);
 const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = x => x * x * (3 - 2 * x);
 function updateMaze(dt) {
@@ -250,7 +252,8 @@ function updateMaze(dt) {
   if (t > 0.6) head = h + 0.5 * wrapA(angOf(b, c) - h) * ease((t - 0.6) / 0.4);
   else if (t < 0.4 && i > 0) head = h - 0.5 * wrapA(h - angOf(P[i - 1], a)) * ease((0.4 - t) / 0.4);
   mz.root.rotation.y = head;
-  mz.inner.position.set(-px * mz.cell, 0, -pz * mz.cell);
+  const eo = eyeOff();
+  mz.inner.position.set(-(px * mz.cell + Math.sin(head) * eo), 0, -(pz * mz.cell - Math.cos(head) * eo));
 }
 function checkerTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -460,7 +463,8 @@ function updateHalls(dt) {
   const f = new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
   const r = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
   const u = new THREE.Vector3().crossVectors(r, f);
-  const M = new THREE.Matrix4().makeBasis(r, u, f.negate()).setPosition(L(a.x, b.x), L(a.y, b.y), L(a.z, b.z));
+  const eo = eyeOff(), px = L(a.x, b.x) + f.x * eo, py = L(a.y, b.y) + f.y * eo, pz = L(a.z, b.z) + f.z * eo;
+  const M = new THREE.Matrix4().makeBasis(r, u, f.negate()).setPosition(px, py, pz);
   hl.root.matrix.copy(M.invert()); hl.root.matrixWorldNeedsUpdate = true;
 }
 function buildHalls() {
@@ -596,10 +600,13 @@ function exAct(a) {
     ex.mv = { kind: 'move', t: 0, dur: 0.6, fi: ex.i, fj: ex.j };
     ex.i += DX[ex.d]; ex.j += DZ[ex.d];
   } else {
-    const dl = a === 'left' ? -1 : 1;
-    ex.d = (ex.d + dl + 4) % 4;
-    ex.mv = { kind: 'turn', t: 0, dur: 0.4, from: ex.yawT };
-    ex.yawT += dl * Math.PI / 2;
+    const o = ex.open[ex.j * ex.N + ex.i], dl = a === 'left' ? -1 : 1;
+    const dead = !o[ex.d] && !o[(ex.d + 1) % 4] && !o[(ex.d + 3) % 4];
+    const steps = dead ? 2 : o[(ex.d + dl + 4) % 4] ? 1 : 0; // dead end: turn round; otherwise only into a hallway
+    if (!steps) { ex.bump = 0.25; return; }
+    ex.d = (ex.d + dl * steps + 8) % 4;
+    ex.mv = { kind: 'turn', t: 0, dur: 0.4 * steps, from: ex.yawT };
+    ex.yawT += dl * steps * Math.PI / 2;
   }
 }
 function updateExplore(dt) {
@@ -619,12 +626,15 @@ function updateExplore(dt) {
   const bump = Math.sin(ex.bump * 18) * ex.bump * c * 0.04;
   const f = new THREE.Vector3(fx * cp, Math.sin(pitch), fz * cp), r = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
   const u = new THREE.Vector3().crossVectors(r, f);
-  const M = new THREE.Matrix4().makeBasis(r, u, f.clone().negate()).setPosition(ex.x + fx * bump, exFloor(ex.x, ex.z), ex.z + fz * bump);
+  const eo = eyeOff();
+  const M = new THREE.Matrix4().makeBasis(r, u, f.clone().negate()).setPosition(ex.x + fx * (bump + eo), exFloor(ex.x, ex.z) + f.y * eo, ex.z + fz * (bump + eo));
   ex.root.matrix.copy(M.invert()); ex.root.matrixWorldNeedsUpdate = true;
   // dim the forward arrow when a wall blocks the way; pulse arrows gently
-  const can = ex.open[ex.j * ex.N + ex.i][ex.d], t = performance.now() / 1000;
+  const o = ex.open[ex.j * ex.N + ex.i], t = performance.now() / 1000;
+  const dead = !o[ex.d] && !o[(ex.d + 1) % 4] && !o[(ex.d + 3) % 4];
+  const can = { fwd: o[ex.d], left: dead || o[(ex.d + 3) % 4], right: dead || o[(ex.d + 1) % 4] };
   Object.entries(ex.arrows).forEach(([k, m], n) => {
-    m.material.opacity = k === 'fwd' && !can ? 0.25 : 1;
+    m.material.opacity = can[k] ? 1 : 0.2;
     m.position.z = Math.min(W, H) * 0.35 * (0.8 + 0.08 * Math.sin(t * 2 + n));
   });
 }
