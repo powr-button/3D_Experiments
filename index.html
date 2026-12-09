@@ -75,7 +75,8 @@
   <label>Scene<select id="sceneSel">
     <option value="room">Room with targets</option>
     <option value="cube">Rotating cube</option>
-    <option value="maze">Walk through a maze</option>
+    <option value="halls">Winding halls (curves and slopes)</option>
+    <option value="maze">Grid maze</option>
   </select></label>
   <label id="speedRow" hidden>Walking speed <span id="spdv"></span><input id="spd" type="range" min="0" max="2" step="0.05"></label>
   <h3 style="margin-top:14px">Display</h3>
@@ -288,6 +289,120 @@ function buildMaze() {
   updateMaze(0);
 }
 
+// ---------- Winding halls: an endless corridor with long straights, curves, corners and ramps ----------
+// The path is integrated in small steps (yaw and pitch change smoothly), a rectangular tunnel is swept
+// along it in chunks, and the whole tunnel is moved so the viewer always sits at the screen looking ahead.
+const hl = { samples: [], chunks: [], s: 0, cell: 10, ds: 2.5, root: null, light: null, sign: 1, mats: null };
+function hallMats() {
+  const ft = checkerTexture(); ft.repeat.set(1, 1);
+  const ct = checkerTexture();
+  const st = stoneTexture(); st.wrapS = st.wrapT = THREE.RepeatWrapping;
+  return {
+    floor: new THREE.MeshStandardMaterial({ map: ft, roughness: 0.9, side: THREE.DoubleSide }),
+    ceil: new THREE.MeshStandardMaterial({ map: ct, color: 0x8899aa, roughness: 1, side: THREE.DoubleSide }),
+    wall: new THREE.MeshStandardMaterial({ map: st, color: 0xbfe6e6, roughness: 0.8, side: THREE.DoubleSide })
+  };
+}
+function pushSample(yaw, pitch) {
+  const S0 = hl.samples[hl.samples.length - 1], ds = hl.ds;
+  const cp = Math.cos(pitch);
+  hl.samples.push({ x: S0.x + Math.sin(yaw) * cp * ds, y: S0.y + Math.sin(pitch) * ds, z: S0.z - Math.cos(yaw) * cp * ds, yaw, pitch, d: S0.d + ds });
+}
+function genSegment() {
+  const c = hl.cell, last = hl.samples[hl.samples.length - 1], start = hl.samples.length - 1;
+  let yaw = last.yaw;
+  const r = Math.random();
+  let len, turn = 0, radius = 1, pitchMax = 0;
+  const pickSign = () => (hl.sign = Math.random() < 0.7 ? -hl.sign : hl.sign);
+  if (r < 0.34) { len = c * (4 + Math.random() * 8); }                                   // long straight hall
+  else if (r < 0.58) { len = c * (4 + Math.random() * 5); pitchMax = (Math.random() < 0.5 ? -1 : 1) * (0.12 + Math.random() * 0.14); } // ramp up or down
+  else if (r < 0.9) { radius = c * (1.5 + Math.random() * 2.5); turn = pickSign() * (0.7 + Math.random() * 1.3); len = Math.abs(turn) * radius;   // curve
+                      if (Math.random() < 0.3) pitchMax = (Math.random() < 0.5 ? -1 : 1) * 0.1; }  // sometimes a curving ramp
+  else { radius = c * 0.6; turn = pickSign() * Math.PI / 2; len = Math.abs(turn) * radius; } // tight corner
+  const n = Math.max(2, Math.round(len / hl.ds));
+  for (let k = 1; k <= n; k++) {
+    const t = k / n;
+    const ramp = Math.min(1, t / 0.25, (1 - t) / 0.25); // ease in and out of the slope
+    const pitch = pitchMax * (ramp * ramp * (3 - 2 * ramp));
+    yaw += turn / n;
+    pushSample(yaw, pitch);
+  }
+  buildChunk(start, hl.samples.length - 1);
+}
+function buildChunk(i0, i1) {
+  const c = hl.cell, w = c / 2, fy = -H * 0.62, cy = fy + H * 1.8;
+  const strips = { floor: [], ceil: [], wall: [] };
+  const fwd = new THREE.Vector3(), rt = new THREE.Vector3(), up = new THREE.Vector3(), P = new THREE.Vector3();
+  const corners = [];
+  for (let i = i0; i <= i1; i++) {
+    const q = hl.samples[i], cp = Math.cos(q.pitch);
+    fwd.set(Math.sin(q.yaw) * cp, Math.sin(q.pitch), -Math.cos(q.yaw) * cp);
+    rt.set(Math.cos(q.yaw), 0, Math.sin(q.yaw));
+    up.crossVectors(rt, fwd);
+    P.set(q.x, q.y, q.z);
+    const at = (sx, sy) => P.clone().addScaledVector(rt, sx).addScaledVector(up, sy);
+    corners.push({ FL: at(-w, fy), FR: at(w, fy), CL: at(-w, cy), CR: at(w, cy), v: q.d / c });
+  }
+  const quad = (arr, a, b, c2, d, ua, ub, va, vb) => arr.push([a, b, c2, d, ua, ub, va, vb]);
+  for (let k = 0; k < corners.length - 1; k++) {
+    const A = corners[k], B = corners[k + 1];
+    quad(strips.floor, A.FL, A.FR, B.FR, B.FL, 0, 1, A.v, B.v);
+    quad(strips.ceil, A.CL, A.CR, B.CR, B.CL, 0, 1, A.v, B.v);
+    quad(strips.wall, A.FL, A.CL, B.CL, B.FL, 0, 1, A.v, B.v);
+    quad(strips.wall, A.FR, A.CR, B.CR, B.FR, 0, 1, A.v, B.v);
+  }
+  const meshes = Object.entries(strips).map(([kind, qs]) => {
+    const pos = [], uv = [], idx = [];
+    qs.forEach(([a, b, c2, d, ua, ub, va, vb], n) => {
+      pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c2.x, c2.y, c2.z, d.x, d.y, d.z);
+      // floor/ceiling: across = u, along = v; walls: along = u, height = v
+      if (kind === 'wall') uv.push(va, 0, va, 1, vb, 1, vb, 0);
+      else uv.push(ua, va, ub, va, ub, vb, ua, vb);
+      const o = n * 4; idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, hl.mats[kind]); hl.root.add(m); return m;
+  });
+  hl.chunks.push({ end: hl.samples[i1].d, meshes });
+}
+function updateHalls(dt) {
+  if (!hl.root) return;
+  const c = hl.cell;
+  hl.s += S.speed * c * dt;
+  while (hl.samples[hl.samples.length - 1].d < hl.s + c * 14) genSegment();
+  while (hl.chunks.length && hl.chunks[0].end < hl.s - c * 2) { const ch = hl.chunks.shift(); ch.meshes.forEach(m => { hl.root.remove(m); m.geometry.dispose(); }); }
+  if (hl.samples.length > 3000) { // forget old samples
+    const drop = 1500; hl.samples.splice(0, drop);
+  }
+  const base = hl.samples[0].d, j = (hl.s - base) / hl.ds, i = Math.max(0, Math.floor(j)), t = j - i;
+  const a = hl.samples[i], b = hl.samples[i + 1] || a;
+  const L = (p, q) => p + (q - p) * t;
+  const yaw = L(a.yaw, b.yaw), pitch = 0.5 * L(a.pitch, b.pitch); // view tilts half as much as the floor
+  const cp = Math.cos(pitch);
+  const f = new THREE.Vector3(Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
+  const r = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw));
+  const u = new THREE.Vector3().crossVectors(r, f);
+  const M = new THREE.Matrix4().makeBasis(r, u, f.negate()).setPosition(L(a.x, b.x), L(a.y, b.y), L(a.z, b.z));
+  hl.root.matrix.copy(M.invert()); hl.root.matrixWorldNeedsUpdate = true;
+}
+function buildHalls() {
+  hl.cell = W * 1.25; hl.ds = hl.cell * 0.2;
+  D = hl.cell * 5;
+  depthRange = { back: -D, range: D };
+  hl.mats = hallMats(); // the previous set was disposed with the old world
+  hl.root = new THREE.Group(); hl.root.matrixAutoUpdate = false; world.add(hl.root);
+  hl.light = new THREE.PointLight(0xfff0d8, 1.6, D * 1.6, 0); hl.light.position.set(0, 0, 2); world.add(hl.light);
+  hl.samples = [{ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, d: 0 }]; hl.chunks = []; hl.s = hl.cell * 0.5;
+  // start with a straight run
+  for (let k = 0; k < 20; k++) pushSample(0, 0);
+  buildChunk(0, hl.samples.length - 1);
+  spinner = null;
+  updateHalls(0);
+}
+
 function build() {
   scene.remove(world); disposeAll(world);
   world = new THREE.Group();
@@ -296,8 +411,9 @@ function build() {
   const me = isME();
   D = Math.max(W, H) * S.depth;
   const x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
-  mz.root = null;
+  mz.root = null; hl.root = null;
   if (S.scene === 'maze') { buildMaze(); scene.add(world); syncPanel(); return; }
+  if (S.scene === 'halls') { buildHalls(); scene.add(world); syncPanel(); return; }
 
   // Wireframe box behind the window
   const p = [];
@@ -373,7 +489,7 @@ function project(e) {
   cam.position.set(ex, ey, z); cam.rotation.set(0, 0, 0); cam.updateMatrixWorld();
   cam.projectionMatrix.makePerspective((-W / 2 - ex) * k, (W / 2 - ex) * k, (H / 2 - ey) * k, (-H / 2 - ey) * k, n, f);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-  scene.fog.near = z; scene.fog.far = z + D * (S.scene === 'maze' ? 1.3 : 2.2);
+  scene.fog.near = z; scene.fog.far = z + D * (S.scene === 'maze' || S.scene === 'halls' ? 1.3 : 2.2);
 }
 
 // Eye positions (viewer's left and right), smoothed toward targets
@@ -562,7 +678,7 @@ const clock = new THREE.Clock();
 let lastT = 0;
 function loop() {
   const t = clock.getElapsedTime(), dt = Math.min(0.1, t - lastT); lastT = t;
-  updateMaze(dt);
+  updateMaze(dt); updateHalls(dt);
   track();
   if (mode === 'drag' && auto && S.scene !== 'maze') setMid(Math.sin(t * 0.7) * Ws * 0.5, Math.cos(t * 0.5) * Hs * 0.25, 32);
   if (mode === 'none') setMid(Math.sin(t * 0.4) * Ws * 0.4, Math.cos(t * 0.3) * Hs * 0.15, 36);
@@ -599,7 +715,7 @@ function syncPanel() {
   $('mu').value = S.mu; $('muv').textContent = S.mu.toFixed(2);
   $('dots').checked = $('dots2').checked = S.dots;
   $('zm').value = S.zoom; $('zmv').textContent = S.zoom.toFixed(1) + '×';
-  $('speedRow').hidden = S.scene !== 'maze'; $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
+  $('speedRow').hidden = S.scene !== 'maze' && S.scene !== 'halls'; $('spd').value = S.speed; $('spdv').textContent = S.speed.toFixed(2) + ' cells/s';
   $('monoCtl').hidden = S.stereo !== 'mono'; $('stereoCtl').hidden = !isPair(); $('meCtl').hidden = !isME();
 }
 $('pw').oninput = e => { S.rep = +e.target.value; syncPanel(); };
@@ -608,7 +724,7 @@ $('dots2').onchange = e => { S.dots = e.target.checked; };
 $('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).join('');
 $('themeSel').value = S.theme;
 $('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
-$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = S.scene === 'maze' ? 3.5 : 1; build(); };
+$('sceneSel').onchange = e => { S.scene = e.target.value; S.zoom = S.scene === 'maze' || S.scene === 'halls' ? 3.5 : 1; build(); };
 $('zm').oninput = e => { S.zoom = +e.target.value; syncPanel(); };
 $('spd').oninput = e => { S.speed = +e.target.value; syncPanel(); };
 const closePanel = () => { $('panel').hidden = true; };
