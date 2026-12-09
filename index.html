@@ -71,7 +71,11 @@
 
 <div id="panel" hidden>
   <div class="top"><b>Settings</b><button id="closePanel">Close</button></div>
-  <h3>Display</h3>
+  <label>Scene<select id="sceneSel">
+    <option value="room">Room with targets</option>
+    <option value="cube">Rotating cube</option>
+  </select></label>
+  <h3 style="margin-top:14px">Display</h3>
   <label>Screen width <span id="wv"></span><input id="w" type="range" min="4" max="60" step="0.1"></label>
   <label>Camera field of view <span id="fv"></span><input id="f" type="range" min="40" max="100" step="1"></label>
   <label>Box depth <span id="dv"></span><input id="d" type="range" min="0.4" max="3" step="0.1"></label>
@@ -93,6 +97,7 @@
   </div>
   <div id="meCtl" hidden>
     <h3 style="margin-top:14px">Magic Eye</h3>
+    <label>Dot colours<select id="themeSel"></select></label>
     <label>Pattern repeat width <span id="pwv"></span><input id="pw" type="range" min="1.5" max="10" step="0.1"></label>
     <label>Depth strength <span id="muv"></span><input id="mu" type="range" min="0.1" max="0.5" step="0.01"></label>
     <label><input type="checkbox" id="dots2" checked> Show guide dots</label>
@@ -114,7 +119,17 @@ const isPhone = matchMedia('(pointer:coarse)').matches && Math.min(screen.width,
 // World units are centimetres. The real screen is the plane z = 0, centred on the origin.
 // In stereo modes each eye looks through its own smaller "window" (view) of size W x H.
 const S = { pxPerCm: isPhone ? 62 : 38, fov: isPhone ? 68 : 60, depth: 1.4, gain: 1, eyeMode: 'both',
-            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33 };
+            stereo: 'mono', viewW: 6, gap: 0.6, sgain: 1, dots: true, rep: 4, mu: 0.33, scene: 'room', theme: 'Classic' };
+const THEMES = {
+  Classic: ['#ff5e3d', '#3dc8ff', '#ffd03f', '#3d7aff', '#2a8a3d', '#ffffff', '#1b2130', '#ff3dc8'],
+  Ocean: ['#03256c', '#2541b2', '#1768ac', '#06bee1', '#9be7ff', '#ffffff', '#0b3d5c'],
+  Sunset: ['#2d1b4e', '#7b2d6e', '#d94f6b', '#ff8c5a', '#ffc76b', '#fff1c1'],
+  Forest: ['#0f2417', '#1f4d2b', '#3f7d3a', '#8fb339', '#d9e5a3', '#6b4f2a'],
+  Candy: ['#ff8fcf', '#ffd1e8', '#a5e8ff', '#c9b6ff', '#fff3a5', '#ffffff'],
+  Neon: ['#000000', '#000000', '#39ff14', '#ff073a', '#00e5ff', '#ffea00', '#bc13fe'],
+  Fire: ['#1a0000', '#5c0a00', '#b31d00', '#ff4d00', '#ff9a00', '#ffe066'],
+  Mono: ['#000000', '#3a3a3a', '#7a7a7a', '#b5b5b5', '#ffffff']
+};
 const MODES = ['mono', 'cross', 'parallel', 'me-cross', 'me-parallel'];
 const LABEL = { mono: 'Normal', cross: 'Pair: crossed', parallel: 'Pair: look-through', 'me-cross': 'Magic Eye: crossed', 'me-parallel': 'Magic Eye: look-through' };
 const isPair = () => S.stereo === 'cross' || S.stereo === 'parallel';
@@ -189,9 +204,25 @@ function build() {
   gridLines.visible = !me; world.add(gridLines);
 
   // Solid room walls: only used by Magic Eye, where depth needs surfaces rather than lines
+  const wall = (w, h, pos, rot) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h)); m.position.set(...pos); m.rotation.set(...rot); world.add(m); };
+  if (me) wall(W, H, [0, 0, -D], [0, 0, 0]);
+  const r = Math.min(W, H) * 0.1;
+
+  if (S.scene === 'cube') {
+    // A large cube turning in the middle of the box; its front corners swing out past the screen
+    const size = Math.min(W, H) * 0.5;
+    const cols = [0xff5e3d, 0x3dc8ff, 0xffd03f, 0x3d7aff, 0x2ecc71, 0xff3dc8];
+    spinner = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), cols.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5 })));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(spinner.geometry), new THREE.LineBasicMaterial({ color: 0xffffff }));
+    edges.visible = !me; spinner.add(edges);
+    spinner.position.set(0, 0, -D * 0.25);
+    world.add(spinner);
+    scene.add(world);
+    syncPanel();
+    return;
+  }
+
   if (me) {
-    const wall = (w, h, pos, rot) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h)); m.position.set(...pos); m.rotation.set(...rot); world.add(m); };
-    wall(W, H, [0, 0, -D], [0, 0, 0]);
     wall(W, D, [0, y0, -D / 2], [-Math.PI / 2, 0, 0]);
     wall(W, D, [0, y1, -D / 2], [Math.PI / 2, 0, 0]);
     wall(D, H, [x0, 0, -D / 2], [0, Math.PI / 2, 0]);
@@ -200,7 +231,6 @@ function build() {
 
   // Targets on strings; positive z pops out in front of the screen
   const tex = targetTexture();
-  const r = Math.min(W, H) * 0.1;
   const spots = [[-.28, .32, -.85], [.26, .14, -.6], [-.3, -.06, -.62], [-.16, -.22, -.3], [.22, -.33, -.12], [.3, .36, -.28], [.02, .12, .35], [-.12, -.38, .2]];
   spots.forEach(([fx, fy, fz]) => {
     const z = fz > 0 ? fz * W : fz * D;
@@ -310,7 +340,8 @@ const depthMat = new THREE.ShaderMaterial({
 let rt = null, gw = 0, gh = 0, gk = 1, dbuf, img, pix, same, tile;
 const TW = 97, TH = 97;
 function makeTile() {
-  const pal = [0xff3d5eff, 0xffffc83d, 0xff3fd0ff, 0xff7a3dff, 0xff2a8a3d, 0xffffffff, 0xff1b2130, 0xff3dc8ff]; // ABGR
+  // Canvas pixels are written as 32-bit little-endian ABGR
+  const pal = THEMES[S.theme].map(h => { const v = parseInt(h.slice(1), 16); return (0xff000000 | ((v & 0xff) << 16) | (v & 0xff00) | (v >> 16)) >>> 0; });
   tile = new Uint32Array(TW * TH);
   for (let i = 0; i < tile.length; i++) tile[i] = pal[(Math.random() * pal.length) | 0];
 }
@@ -449,6 +480,10 @@ function syncPanel() {
 $('pw').oninput = e => { S.rep = +e.target.value; syncPanel(); };
 $('mu').oninput = e => { S.mu = +e.target.value; syncPanel(); };
 $('dots2').onchange = e => { S.dots = e.target.checked; };
+$('themeSel').innerHTML = Object.keys(THEMES).map(k => `<option>${k}</option>`).join('');
+$('themeSel').value = S.theme;
+$('themeSel').onchange = e => { S.theme = e.target.value; makeTile(); };
+$('sceneSel').onchange = e => { S.scene = e.target.value; build(); };
 const closePanel = () => { $('panel').hidden = true; };
 $('closePanel').onclick = closePanel;
 // Tap anywhere outside the panel (and not on the Settings button) to close it
